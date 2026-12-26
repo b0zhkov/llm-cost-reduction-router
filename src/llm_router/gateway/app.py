@@ -1,0 +1,346 @@
+"""OpenAI-compatible FastAPI gateway with routing, cache, fallback, and probes."""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse, PlainTextResponse
+
+from llm_router.backends.base import BackendError, LLMBackend
+from llm_router.backends.http_backend import OpenAICompatibleBackend
+from llm_router.backends.mock_backend import MockLLMBackend
+from llm_router.cache.store import (
+    CacheStore,
+    build_cache_store,
+    cache_key_for_request,
+    request_is_cacheable,
+)
+from llm_router.config import BackendMode, Settings, get_settings
+from llm_router.cost import estimate_savings_usd, usage_from_response
+from llm_router.observability.metrics import Metrics
+from llm_router.routing.base import RouterProtocol
+from llm_router.routing.circuit_breaker import CircuitBreaker
+from llm_router.routing.heuristic import HeuristicRouter
+from llm_router.schemas import (
+    ChatCompletionRequest,
+    ChatCompletionResponse,
+    HealthStatus,
+    ModelCard,
+    ModelList,
+    RoutingDecision,
+    Tier,
+)
+
+logger = logging.getLogger("llm_router")
+
+CACHE_HIT = "HIT"
+CACHE_MISS = "MISS"
+CACHE_BYPASS = "BYPASS"
+
+
+class GatewayRuntime:
+    """Initialized collaborators stored on ``app.state``."""
+
+    def __init__(
+        self,
+        *,
+        settings: Settings,
+        router: RouterProtocol,
+        cache: CacheStore,
+        local_backend: LLMBackend,
+        frontier_backend: LLMBackend,
+        circuit_breaker: CircuitBreaker,
+        metrics: Metrics,
+    ) -> None:
+        self.settings = settings
+        self.router = router
+        self.cache = cache
+        self.local_backend = local_backend
+        self.frontier_backend = frontier_backend
+        self.circuit_breaker = circuit_breaker
+        self.metrics = metrics
+        self.ready = False
+
+
+def _build_backends(settings: Settings) -> tuple[LLMBackend, LLMBackend]:
+    if settings.backend_mode is BackendMode.MOCK:
+        local: LLMBackend = MockLLMBackend(
+            tier=Tier.LOCAL,
+            model_name=settings.local_model_name,
+            latency_ms=settings.mock_local_latency_ms,
+        )
+        frontier: LLMBackend = MockLLMBackend(
+            tier=Tier.FRONTIER,
+            model_name=settings.frontier_model_name,
+            latency_ms=settings.mock_frontier_latency_ms,
+        )
+        return local, frontier
+    local = OpenAICompatibleBackend(
+        tier=Tier.LOCAL,
+        base_url=settings.local_llm_base_url,
+        api_key=settings.local_api_key,
+        timeout_seconds=settings.upstream_timeout_seconds,
+        default_model=settings.local_model_name,
+    )
+    frontier = OpenAICompatibleBackend(
+        tier=Tier.FRONTIER,
+        base_url=settings.frontier_llm_base_url,
+        api_key=settings.frontier_api_key,
+        timeout_seconds=settings.upstream_timeout_seconds,
+        default_model=settings.frontier_model_name,
+    )
+    return local, frontier
+
+
+def _runtime(request: Request) -> GatewayRuntime:
+    runtime = getattr(request.app.state, "runtime", None)
+    if not isinstance(runtime, GatewayRuntime):
+        raise HTTPException(status_code=503, detail="gateway is not initialized")
+    return runtime
+
+
+def _headers(
+    *,
+    tier: Tier,
+    confidence: float,
+    cache_status: str,
+    fallback: bool,
+    savings_usd: float,
+) -> dict[str, str]:
+    return {
+        "X-Router-Tier": tier.value,
+        "X-Router-Confidence": f"{confidence:.6f}",
+        "X-Router-Cache": cache_status,
+        "X-Router-Fallback": "true" if fallback else "false",
+        "X-Router-Estimated-Savings-USD": f"{savings_usd:.8f}",
+    }
+
+
+def _apply_threshold(decision: RoutingDecision, tau: float) -> Tier:
+    return Tier.LOCAL if decision.calibrated_prob >= tau else Tier.FRONTIER
+
+
+async def _complete_with_fallback(
+    runtime: GatewayRuntime,
+    payload: ChatCompletionRequest,
+    proposed: Tier,
+) -> tuple[ChatCompletionResponse, Tier, bool]:
+    fallback = False
+    tier = proposed
+    if proposed is Tier.LOCAL and not runtime.circuit_breaker.allow_request():
+        logger.warning("local circuit open; escalating to frontier")
+        tier = Tier.FRONTIER
+        fallback = True
+
+    if tier is Tier.LOCAL:
+        started = time.perf_counter()
+        try:
+            response = await runtime.local_backend.complete(payload)
+        except Exception as exc:
+            runtime.metrics.observe_upstream(Tier.LOCAL, time.perf_counter() - started)
+            runtime.circuit_breaker.record_failure()
+            runtime.metrics.set_circuit_state(runtime.circuit_breaker.state)
+            logger.warning("local backend failed (%s); falling back to frontier", exc)
+            fallback = True
+            tier = Tier.FRONTIER
+        else:
+            runtime.metrics.observe_upstream(Tier.LOCAL, time.perf_counter() - started)
+            runtime.circuit_breaker.record_success()
+            runtime.metrics.set_circuit_state(runtime.circuit_breaker.state)
+            return response, Tier.LOCAL, False
+
+    started = time.perf_counter()
+    try:
+        response = await runtime.frontier_backend.complete(payload)
+    except Exception as exc:
+        runtime.metrics.observe_upstream(Tier.FRONTIER, time.perf_counter() - started)
+        runtime.metrics.record_request(Tier.FRONTIER, "error")
+        raise HTTPException(status_code=502, detail=f"frontier backend failed: {exc}") from exc
+    runtime.metrics.observe_upstream(Tier.FRONTIER, time.perf_counter() - started)
+    return response, Tier.FRONTIER, fallback
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    router: RouterProtocol | None = None,
+    cache: CacheStore | None = None,
+    local_backend: LLMBackend | None = None,
+    frontier_backend: LLMBackend | None = None,
+    circuit_breaker: CircuitBreaker | None = None,
+    metrics: Metrics | None = None,
+) -> FastAPI:
+    """Build a gateway app. Tests inject backends, cache, and breaker as needed."""
+
+    resolved = settings or get_settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        resolved_local = local_backend
+        resolved_frontier = frontier_backend
+        if resolved_local is None or resolved_frontier is None:
+            built_local, built_frontier = _build_backends(resolved)
+            resolved_local = resolved_local or built_local
+            resolved_frontier = resolved_frontier or built_frontier
+        runtime = GatewayRuntime(
+            settings=resolved,
+            router=router
+            or HeuristicRouter(
+                threshold=resolved.router_threshold,
+                router_version=resolved.router_version,
+            ),
+            cache=cache or await build_cache_store(resolved),
+            local_backend=resolved_local,
+            frontier_backend=resolved_frontier,
+            circuit_breaker=circuit_breaker
+            or CircuitBreaker(
+                failure_threshold=resolved.circuit_breaker_failure_threshold,
+                recovery_timeout_seconds=resolved.circuit_breaker_recovery_timeout_seconds,
+                half_open_success_threshold=resolved.circuit_breaker_half_open_success_threshold,
+            ),
+            metrics=metrics or Metrics(),
+        )
+        runtime.ready = True
+        runtime.metrics.set_circuit_state(runtime.circuit_breaker.state)
+        app.state.runtime = runtime
+        try:
+            yield
+        finally:
+            runtime.ready = False
+            await runtime.cache.close()
+            await runtime.local_backend.aclose()
+            await runtime.frontier_backend.aclose()
+
+    app = FastAPI(
+        title=resolved.app_name,
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+
+    @app.get("/healthz", response_model=HealthStatus)
+    async def healthz() -> HealthStatus:
+        return HealthStatus(status="ok")
+
+    @app.get("/readyz")
+    async def readyz(request: Request) -> JSONResponse:
+        runtime = getattr(request.app.state, "runtime", None)
+        if not isinstance(runtime, GatewayRuntime) or not runtime.ready:
+            return JSONResponse(status_code=503, content={"status": "not_ready"})
+        return JSONResponse(status_code=200, content={"status": "ready"})
+
+    @app.get("/metrics")
+    async def metrics_endpoint(request: Request) -> Response:
+        runtime = _runtime(request)
+        return Response(content=runtime.metrics.render(), media_type="text/plain; version=0.0.4")
+
+    @app.get("/v1/models", response_model=ModelList)
+    async def list_models(request: Request) -> ModelList:
+        runtime = _runtime(request)
+        return ModelList(
+            data=[
+                ModelCard(id=runtime.settings.local_model_name, owned_by="local"),
+                ModelCard(id=runtime.settings.frontier_model_name, owned_by="frontier"),
+            ]
+        )
+
+    @app.post("/v1/chat/completions")
+    async def chat_completions(payload: ChatCompletionRequest, request: Request) -> JSONResponse:
+        runtime = _runtime(request)
+        if not runtime.ready:
+            raise HTTPException(status_code=503, detail="gateway is not ready")
+        if payload.stream:
+            raise HTTPException(
+                status_code=400,
+                detail="streaming is not supported in Phase 0; omit stream or set stream=false",
+            )
+
+        cacheable = request_is_cacheable(payload, runtime.settings)
+        cache_status = CACHE_BYPASS
+        cache_key = cache_key_for_request(payload) if cacheable else ""
+
+        if cacheable:
+            cached = await runtime.cache.get(cache_key)
+            if cached is not None:
+                envelope = json.loads(cached)
+                runtime.metrics.record_cache(hit=True)
+                runtime.metrics.record_request(Tier(envelope["tier"]), "cache_hit")
+                headers = _headers(
+                    tier=Tier(envelope["tier"]),
+                    confidence=float(envelope["confidence"]),
+                    cache_status=CACHE_HIT,
+                    fallback=bool(envelope["fallback"]),
+                    savings_usd=float(envelope["savings_usd"]),
+                )
+                return JSONResponse(content=envelope["response"], headers=headers)
+            runtime.metrics.record_cache(hit=False)
+            cache_status = CACHE_MISS
+
+        decision = runtime.router.score(payload.messages)
+        runtime.metrics.observe_decision(decision.latency_ms)
+        proposed = _apply_threshold(decision, runtime.settings.router_threshold)
+
+        try:
+            response, served_tier, fallback = await _complete_with_fallback(
+                runtime, payload, proposed
+            )
+        except HTTPException:
+            raise
+        except BackendError as exc:
+            runtime.metrics.record_request(proposed, "error")
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        usage = usage_from_response(payload, response)
+        savings = estimate_savings_usd(usage, served_tier, runtime.settings)
+        runtime.metrics.add_savings(savings)
+        runtime.metrics.record_request(served_tier, "success")
+
+        body: dict[str, Any] = response.model_dump(mode="json")
+        if cacheable:
+            envelope = {
+                "response": body,
+                "tier": served_tier.value,
+                "confidence": decision.calibrated_prob,
+                "fallback": fallback,
+                "savings_usd": savings,
+            }
+            await runtime.cache.set(
+                cache_key,
+                json.dumps(envelope),
+                runtime.settings.cache_ttl_seconds,
+            )
+
+        headers = _headers(
+            tier=served_tier,
+            confidence=decision.calibrated_prob,
+            cache_status=cache_status,
+            fallback=fallback,
+            savings_usd=savings,
+        )
+        return JSONResponse(content=body, headers=headers)
+
+    @app.get("/", response_class=PlainTextResponse)
+    async def root() -> str:
+        return "llm-cost-reduction-router Phase 0 gateway"
+
+    return app
+
+
+app = create_app()
+
+
+def run() -> None:
+    import uvicorn
+
+    settings = get_settings()
+    uvicorn.run(
+        "llm_router.gateway.app:app",
+        host=settings.host,
+        port=settings.port,
+        log_level=settings.log_level.lower(),
+    )
