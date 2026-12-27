@@ -7,9 +7,11 @@ nodes:
     extraPortMappings:
       - containerPort: 30080
         hostPort: 8000
+        listenAddress: "127.0.0.1"
         protocol: TCP
       - containerPort: 30081
         hostPort: 8001
+        listenAddress: "127.0.0.1"
         protocol: TCP
   - role: worker
   - role: worker

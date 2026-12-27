@@ -1,5 +1,7 @@
 # Single-node kind cluster for local development and GitHub Actions smoke tests.
 # Host ports 8000/8001 map to the chart NodePorts in values-kind.yaml.
+# listenAddress is pinned to loopback so GitHub Actions runners do not publish
+# the NodePorts on every interface.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
@@ -7,7 +9,9 @@ nodes:
     extraPortMappings:
       - containerPort: 30080
         hostPort: 8000
+        listenAddress: "127.0.0.1"
         protocol: TCP
       - containerPort: 30081
         hostPort: 8001
+        listenAddress: "127.0.0.1"
         protocol: TCP

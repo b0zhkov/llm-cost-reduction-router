@@ -206,7 +206,7 @@ jobs:
 
   kind-k8s-smoke-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 15
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -218,20 +218,23 @@ jobs:
 
       - name: Install kind
         run: |
-          curl -fsSL https://kind.sigs.k8s.io/dl/v0.25.0/kind-linux-amd64 -o /tmp/kind
+          curl -fsSL --connect-timeout 3 --max-time 30 https://kind.sigs.k8s.io/dl/v0.25.0/kind-linux-amd64 -o /tmp/kind
           sudo install -m 0755 /tmp/kind /usr/local/bin/kind
           kind version
 
       - name: Create kind cluster, deploy chart, and smoke test
         env:
           KEEP_CLUSTER: "0"
+          # GitHub Actions NodePort mappings can accept TCP and then hang.
+          # Port-forward talks to the live Services through the API server.
+          USE_PORT_FORWARD: "1"
         run: ./scripts/kind-smoke-test.sh
 
       - name: Dump cluster state on failure
         if: failure()
         run: |
           kubectl get nodes -o wide || true
-          kubectl get all -n llm-router || true
+          kubectl get all,svc -n llm-router || true
           kubectl describe pods -n llm-router || true
           kubectl logs -n llm-router -l app.kubernetes.io/component=gateway --tail=100 || true
           kubectl logs -n llm-router -l app.kubernetes.io/component=router --tail=100 || true

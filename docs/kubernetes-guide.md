@@ -27,7 +27,7 @@ docker build -f docker/training.Dockerfile \
 ./scripts/kind-smoke-test.sh
 ```
 
-The script creates (or reuses) the `llm-cost-router` kind cluster from `deploy/kind/kind-config.yaml`, builds and loads the serving images, installs the chart with `values-kind.yaml`, waits for rollouts, and checks `/healthz`, `/readyz`, `/metrics`, and `/v1/chat/completions` including `X-Router-Tier` and `X-Router-Variant`.
+The script creates (or reuses) the `llm-cost-router` kind cluster from `deploy/kind/kind-config.yaml`, builds and loads the serving images, installs the chart with `values-kind.yaml`, waits for rollouts, and checks `/healthz`, `/readyz`, `/metrics`, and `/v1/chat/completions` including `X-Router-Tier` and `X-Router-Variant`. Every `curl` uses `--connect-timeout` and `--max-time`. If the kind NodePort mapping is not reachable within 15 seconds, the script falls back to `kubectl port-forward`. CI sets `USE_PORT_FORWARD=1` so the smoke test talks to the live Services through the API server.
 
 Manual equivalent:
 
@@ -41,7 +41,7 @@ helm upgrade --install llm-cost-router charts/llm-cost-router \
   --wait --timeout 8m
 ```
 
-`values-kind.yaml` sets `imagePullPolicy: IfNotPresent`, `ROUTER_AUTO_BOOTSTRAP=true`, NodePorts `30080`/`30081`, and modest CPU/memory so a 2-vCPU GitHub Actions runner or a 16 GB laptop can schedule the stack. Host ports `8000` and `8001` are mapped in the kind config.
+`values-kind.yaml` sets `imagePullPolicy: IfNotPresent`, `ROUTER_AUTO_BOOTSTRAP=true`, NodePorts `30080`/`30081`, and modest CPU/memory so a 2-vCPU GitHub Actions runner or a 16 GB laptop can schedule the stack. Host ports `8000` and `8001` are mapped on `127.0.0.1` in the kind config. Prefer `kubectl port-forward` when a NodePort mapping hangs.
 
 Optional multi-node cluster: `deploy/kind/kind-config-multinode.yaml`.
 
