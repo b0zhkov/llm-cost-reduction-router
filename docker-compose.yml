@@ -1,4 +1,59 @@
 services:
+  router-service:
+    build:
+      context: .
+      dockerfile: docker/router.Dockerfile
+    ports:
+      - "8001:8001"
+    environment:
+      ROUTER_HOST: 0.0.0.0
+      ROUTER_PORT: "8001"
+      ROUTER_MODEL_DIR: /opt/router-model
+      ROUTER_AUTO_BOOTSTRAP: "false"
+      ROUTER_MODEL_VERSION: tiny-router-v1
+    # Bind-mount a Phase 1 export to override the image-baked tiny bundle:
+    # volumes:
+    #   - ./models/tiny-router:/opt/router-model:ro
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/readyz', timeout=2)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 25s
+
+  router-service-v2:
+    profiles: ["canary"]
+    build:
+      context: .
+      dockerfile: docker/router.Dockerfile
+    ports:
+      - "8002:8001"
+    environment:
+      ROUTER_HOST: 0.0.0.0
+      ROUTER_PORT: "8001"
+      ROUTER_MODEL_DIR: /opt/router-model
+      ROUTER_AUTO_BOOTSTRAP: "false"
+      ROUTER_MODEL_VERSION: tiny-router-v2
+      ROUTER_THRESHOLD: "0.55"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/readyz', timeout=2)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 25s
+
   gateway:
     build:
       context: .
@@ -6,12 +61,22 @@ services:
     ports:
       - "8000:8000"
     environment:
-      BACKEND_MODE: mock
+      BACKEND_MODE: ${BACKEND_MODE:-mock}
       REDIS_URL: redis://redis:6379/0
       ROUTER_THRESHOLD: "0.65"
-      UPSTREAM_TIMEOUT_SECONDS: "120"
+      ROUTER_SERVICE_URL: http://router-service:8001
+      ROUTER_TIMEOUT_MS: "150"
+      ROUTER_CANARY_URL: ${ROUTER_CANARY_URL:-}
+      ROUTER_CANARY_WEIGHT: ${ROUTER_CANARY_WEIGHT:-0.0}
+      ROUTER_SHADOW_ENABLED: ${ROUTER_SHADOW_ENABLED:-false}
+      LOCAL_LLM_BASE_URL: ${LOCAL_LLM_BASE_URL:-http://local-llm:8080/v1}
+      FRONTIER_LLM_BASE_URL: ${FRONTIER_LLM_BASE_URL:-https://api.openai.com/v1}
+      FRONTIER_API_KEY: ${FRONTIER_API_KEY:-}
+      UPSTREAM_TIMEOUT_SECONDS: ${UPSTREAM_TIMEOUT_SECONDS:-120}
     depends_on:
       redis:
+        condition: service_healthy
+      router-service:
         condition: service_healthy
     healthcheck:
       test:
@@ -45,3 +110,47 @@ services:
     depends_on:
       gateway:
         condition: service_healthy
+      router-service:
+        condition: service_healthy
+
+  # Optional local llama.cpp server for 8 GB VRAM GGUF models
+  # (Gemma 4 E2B / BgGPT 3 4B). Place a .gguf under ./models/gguf and run:
+  #   docker compose --profile local-gpu up --build
+  # Then set BACKEND_MODE=http so the gateway calls this server.
+  local-llm:
+    profiles: ["local-gpu"]
+    image: ghcr.io/ggml-org/llama.cpp:server
+    ports:
+      - "8080:8080"
+    environment:
+      LLAMA_ARG_HOST: 0.0.0.0
+      LLAMA_ARG_PORT: "8080"
+      LOCAL_GGUF_FILE: ${LOCAL_GGUF_FILE:-/models/gemma-4-e2b-q4_k_m.gguf}
+      LLAMA_ARG_N_GPU_LAYERS: ${LLAMA_ARG_N_GPU_LAYERS:-99}
+      LLAMA_ARG_CTX_SIZE: ${LLAMA_ARG_CTX_SIZE:-4096}
+      LLAMA_ARG_THREADS: ${LLAMA_ARG_THREADS:-8}
+      LLAMA_ARG_BATCH: ${LLAMA_ARG_BATCH:-512}
+    volumes:
+      - ${LOCAL_GGUF_DIR:-./models/gguf}:/models:ro
+    command:
+      [
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8080",
+        "-m",
+        "${LOCAL_GGUF_FILE:-/models/gemma-4-e2b-q4_k_m.gguf}",
+        "-ngl",
+        "${LLAMA_ARG_N_GPU_LAYERS:-99}",
+        "-c",
+        "${LLAMA_ARG_CTX_SIZE:-4096}",
+        "-t",
+        "${LLAMA_ARG_THREADS:-8}",
+      ]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

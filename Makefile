@@ -1,4 +1,4 @@
-.PHONY: install install-train lint format typecheck typecheck-train test test-train train eval check docker-build docker-train compose-up compose-down run
+.PHONY: install install-train install-serve lint format typecheck typecheck-train test test-train train eval check docker-build docker-train docker-router compose-up compose-down run
 
 PYTHON ?= python3
 PIP ?= $(PYTHON) -m pip
@@ -8,7 +8,10 @@ install:
 
 install-train:
 	$(PIP) install torch --index-url https://download.pytorch.org/whl/cpu
-	$(PIP) install -e ".[dev,train]"
+	$(PIP) install -e ".[dev,train,serve]"
+
+install-serve:
+	$(PIP) install -e ".[dev,serve]"
 
 lint:
 	ruff check .
@@ -43,6 +46,9 @@ docker-build:
 
 docker-train:
 	docker build -f docker/training.Dockerfile -t llm-cost-reduction-router-train:local .
+
+docker-router:
+	docker build -f docker/router.Dockerfile -t llm-cost-reduction-router-scorer:local .
 
 compose-up:
 	docker compose up --build
