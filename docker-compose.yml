@@ -63,7 +63,9 @@ services:
     environment:
       BACKEND_MODE: ${BACKEND_MODE:-mock}
       REDIS_URL: redis://redis:6379/0
-      ROUTER_THRESHOLD: "0.65"
+      # Leave ROUTER_THRESHOLD unset so the gateway loads optimal_tau from
+      # router-service metadata. Set it explicitly to override.
+      ROUTER_THRESHOLD: ${ROUTER_THRESHOLD:-}
       ROUTER_SERVICE_URL: http://router-service:8001
       ROUTER_TIMEOUT_MS: "150"
       ROUTER_CANARY_URL: ${ROUTER_CANARY_URL:-}

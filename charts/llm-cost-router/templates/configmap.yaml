@@ -9,7 +9,9 @@ data:
   BACKEND_MODE: {{ .Values.config.backendMode | quote }}
   HOST: "0.0.0.0"
   PORT: {{ .Values.gateway.service.port | quote }}
+  {{- if .Values.config.routerThreshold }}
   ROUTER_THRESHOLD: {{ .Values.config.routerThreshold | quote }}
+  {{- end }}
   ROUTER_SERVICE_URL: {{ include "llm-cost-router.routerUrl" . | quote }}
   ROUTER_TIMEOUT_MS: {{ .Values.config.routerTimeoutMs | quote }}
   ROUTER_CANARY_URL: {{ include "llm-cost-router.canaryUrl" . | quote }}

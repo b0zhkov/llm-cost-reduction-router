@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -40,9 +41,12 @@ class Settings(BaseSettings):
     frontier_model_name: str = "gpt-4o-mini"
 
     upstream_timeout_seconds: float = Field(default=120.0, ge=1.0, le=900.0)
-    router_threshold: float = Field(default=0.65, ge=0.0, le=1.0)
+    # None means "not explicitly set": serving loads optimal_tau from metadata.
+    router_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
     router_version: str = "heuristic-v0"
     router_service_url: str | None = None
+    router_model_dir: Path = Path("models/tiny-router")
+    router_metadata_path: Path | None = None
     router_timeout_ms: int = Field(default=150, ge=10, le=10_000)
     router_canary_url: str | None = None
     router_canary_weight: float = Field(default=0.0, ge=0.0, le=1.0)
@@ -66,12 +70,24 @@ class Settings(BaseSettings):
     mock_local_latency_ms: float = Field(default=8.0, ge=0.0)
     mock_frontier_latency_ms: float = Field(default=20.0, ge=0.0)
 
-    @field_validator("redis_url", "router_service_url", "router_canary_url", mode="before")
+    @field_validator(
+        "redis_url",
+        "router_service_url",
+        "router_canary_url",
+        "router_metadata_path",
+        "router_threshold",
+        mode="before",
+    )
     @classmethod
     def empty_optional_str_is_none(cls, value: object) -> object:
         if value == "":
             return None
         return value
+
+    def resolved_metadata_path(self) -> Path:
+        if self.router_metadata_path is not None:
+            return self.router_metadata_path
+        return self.router_model_dir / "router_metadata.json"
 
 
 @lru_cache(maxsize=1)

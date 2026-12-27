@@ -9,6 +9,7 @@ from pathlib import Path
 
 import torch
 
+from llm_router.threshold import DEFAULT_QUALITY_RETENTION_TARGET, serving_tau_fields
 from llm_router.training.calibration import (
     TemperatureScaler,
     brier_score,
@@ -38,6 +39,12 @@ def train_main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--fp-weight", type=float, default=2.0)
     parser.add_argument("--fn-weight", type=float, default=1.0)
     parser.add_argument("--patience", type=int, default=4)
+    parser.add_argument(
+        "--min-quality-retention",
+        type=float,
+        default=DEFAULT_QUALITY_RETENTION_TARGET,
+        help="Quality-retention target used to pick the Pareto-optimal tau on validation",
+    )
     parser.add_argument(
         "--mlflow", action="store_true", help="Enable MLflow logging when available"
     )
@@ -71,6 +78,19 @@ def train_main(argv: Sequence[str] | None = None) -> None:
     calibrated = scaler.calibrate_probs(val_logits)
     ece_after = expected_calibration_error(calibrated, val_labels)
     brier = brier_score(calibrated, val_labels)
+    val_report = evaluate_router(
+        calibrated.tolist(),
+        splits.val,
+        pricing=Pricing.from_settings(),
+        min_quality_retention=args.min_quality_retention,
+        ece=ece_after,
+        brier=brier,
+        temperature=temperature,
+    )
+    tau_fields = serving_tau_fields(
+        val_report.optimal_threshold,
+        quality_retention_target=args.min_quality_retention,
+    )
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
     calibration_path = args.output_dir / "calibration.json"
@@ -81,6 +101,10 @@ def train_main(argv: Sequence[str] | None = None) -> None:
         "brier": brier,
         "best_epoch": result.best_epoch,
         "best_val_loss": result.best_val_loss,
+        "optimal_tau": tau_fields["optimal_tau"],
+        "quality_retention_target": tau_fields["quality_retention_target"],
+        "val_quality_retention_pct": val_report.learned.quality_retention_pct,
+        "val_cost_savings_pct": val_report.learned.cost_savings_pct,
     }
     calibration_path.write_text(json.dumps(calibration_payload, indent=2) + "\n", encoding="utf-8")
     torch.save(
@@ -94,13 +118,15 @@ def train_main(argv: Sequence[str] | None = None) -> None:
             args.output_dir / "router.onnx",
             metadata={
                 "temperature": temperature,
-                "optimal_tau": 0.65,
+                **tau_fields,
                 "vocab_size": result.model.vocab_size,
                 "max_length": result.model.max_length,
                 "backbone": result.model.backbone,
                 "router_version": "tiny-router-v1",
+                "model_version": "tiny-router-v1",
                 "ece_before": ece_before,
                 "ece_after": ece_after,
+                "tau_split": "validation",
             },
             sample_texts=[record.prompt for record in splits.val[:4]],
         )
@@ -112,7 +138,9 @@ def train_main(argv: Sequence[str] | None = None) -> None:
     print(
         "trained "
         f"best_epoch={result.best_epoch} val_loss={result.best_val_loss:.4f} "
-        f"T={temperature:.4f} ece_before={ece_before:.4f} ece_after={ece_after:.4f}"
+        f"T={temperature:.4f} ece_before={ece_before:.4f} ece_after={ece_after:.4f} "
+        f"optimal_tau={tau_fields['optimal_tau']:.2f} "
+        f"quality_retention_target={tau_fields['quality_retention_target']:.2f}"
     )
 
 
@@ -159,7 +187,7 @@ def eval_main(argv: Sequence[str] | None = None) -> None:
     onnx_path = args.artifacts / "router.onnx"
     if onnx_path.is_file() and model.mode == "tiny":
         verify_onnx_parity(model, onnx_path, [record.prompt for record in splits.test[:8]])
-        _update_metadata_tau(args.artifacts / "router_metadata.json", report.optimal_threshold)
+        _record_eval_tau(args.artifacts / "router_metadata.json", report.optimal_threshold)
 
     print(
         f"auroc={report.auroc:.3f} tau={report.optimal_threshold:.2f} "
@@ -189,11 +217,20 @@ def _load_temperature(artifacts: Path) -> float:
     return 1.0
 
 
-def _update_metadata_tau(path: Path, tau: float) -> None:
+def _record_eval_tau(path: Path, tau: float) -> None:
+    """Keep serving ``optimal_tau`` from the validation sweep; record the test-set tau.
+
+    The held-out test Pareto curve belongs in the evaluation report. Overwriting
+    serving metadata with the test operating point would leak test labels into
+    the live threshold.
+    """
+
     if not path.is_file():
         return
     payload = json.loads(path.read_text(encoding="utf-8"))
-    payload["optimal_tau"] = tau
+    payload["eval_optimal_tau"] = tau
+    if "optimal_tau" not in payload:
+        payload.update(serving_tau_fields(tau))
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 

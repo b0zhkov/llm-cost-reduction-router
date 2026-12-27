@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 
@@ -39,6 +40,7 @@ from llm_router.schemas import (
     RoutingDecision,
     Tier,
 )
+from llm_router.threshold import HEURISTIC_DEFAULT_TAU, resolve_router_threshold
 
 logger = logging.getLogger("llm_router")
 
@@ -135,9 +137,16 @@ def _decision_score(decision: RoutingDecision) -> float:
     return 1.0 - decision.calibrated_prob
 
 
+def _effective_threshold(settings: Settings) -> float:
+    if settings.router_threshold is None:
+        return HEURISTIC_DEFAULT_TAU
+    return settings.router_threshold
+
+
 def _build_router(settings: Settings, metrics: Metrics) -> RouterProtocol:
+    threshold = _effective_threshold(settings)
     heuristic = HeuristicRouter(
-        threshold=settings.router_threshold,
+        threshold=threshold,
         router_version=settings.router_version,
     )
     if not settings.router_service_url:
@@ -146,7 +155,7 @@ def _build_router(settings: Settings, metrics: Metrics) -> RouterProtocol:
     primary = HttpOnnxRouter(
         base_url=settings.router_service_url,
         timeout_ms=timeout_ms,
-        threshold=settings.router_threshold,
+        threshold=threshold,
         fallback=heuristic,
         circuit_breaker=CircuitBreaker(
             failure_threshold=settings.circuit_breaker_failure_threshold,
@@ -161,7 +170,7 @@ def _build_router(settings: Settings, metrics: Metrics) -> RouterProtocol:
         candidate = HttpOnnxRouter(
             base_url=settings.router_canary_url,
             timeout_ms=timeout_ms,
-            threshold=settings.router_threshold,
+            threshold=threshold,
             fallback=heuristic,
             circuit_breaker=CircuitBreaker(
                 failure_threshold=settings.circuit_breaker_failure_threshold,
@@ -227,6 +236,70 @@ async def _complete_with_fallback(
     return response, Tier.FRONTIER, fallback
 
 
+async def _fetch_service_tau(base_url: str, timeout_ms: int) -> float | None:
+    """Read the serving tau advertised by router-service."""
+
+    trimmed = base_url.rstrip("/")
+    timeout = max(timeout_ms / 1000.0, 0.05)
+    urls = (f"{trimmed}/metadata", f"{trimmed}/readyz")
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            for url in urls:
+                try:
+                    response = await client.get(url)
+                except httpx.HTTPError:
+                    continue
+                if response.status_code >= 400:
+                    continue
+                try:
+                    body = response.json()
+                except ValueError:
+                    continue
+                if not isinstance(body, dict):
+                    continue
+                raw = body.get("optimal_tau", body.get("threshold"))
+                if raw is None:
+                    continue
+                try:
+                    tau = float(raw)
+                except (TypeError, ValueError):
+                    continue
+                if 0.0 <= tau <= 1.0:
+                    return tau
+    except httpx.HTTPError:
+        logger.warning("could not fetch router-service metadata from %s", base_url)
+    return None
+
+
+async def _settings_with_resolved_threshold(settings: Settings) -> Settings:
+    """Fill ``router_threshold`` from metadata or router-service when unset."""
+
+    if settings.router_threshold is not None:
+        return settings
+    metadata_path = settings.resolved_metadata_path()
+    service_tau: float | None = None
+    metadata_tau = resolve_router_threshold(
+        None,
+        metadata_path=metadata_path if metadata_path.is_file() else None,
+        fallback=HEURISTIC_DEFAULT_TAU,
+    )
+    if metadata_path.is_file():
+        logger.info("loaded optimal_tau=%.4f from %s", metadata_tau, metadata_path)
+        return settings.model_copy(update={"router_threshold": metadata_tau})
+    if settings.router_service_url:
+        service_tau = await _fetch_service_tau(
+            settings.router_service_url, settings.router_timeout_ms
+        )
+    tau = resolve_router_threshold(
+        None,
+        service_tau=service_tau,
+        fallback=HEURISTIC_DEFAULT_TAU,
+    )
+    if service_tau is not None:
+        logger.info("loaded optimal_tau=%.4f from router-service", tau)
+    return settings.model_copy(update={"router_threshold": tau})
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -250,17 +323,18 @@ def create_app(
             resolved_local = resolved_local or built_local
             resolved_frontier = resolved_frontier or built_frontier
         runtime_metrics = metrics or Metrics()
+        resolved_settings = await _settings_with_resolved_threshold(resolved)
         runtime = GatewayRuntime(
-            settings=resolved,
-            router=router or _build_router(resolved, runtime_metrics),
-            cache=cache or await build_cache_store(resolved),
+            settings=resolved_settings,
+            router=router or _build_router(resolved_settings, runtime_metrics),
+            cache=cache or await build_cache_store(resolved_settings),
             local_backend=resolved_local,
             frontier_backend=resolved_frontier,
             circuit_breaker=circuit_breaker
             or CircuitBreaker(
-                failure_threshold=resolved.circuit_breaker_failure_threshold,
-                recovery_timeout_seconds=resolved.circuit_breaker_recovery_timeout_seconds,
-                half_open_success_threshold=resolved.circuit_breaker_half_open_success_threshold,
+                failure_threshold=resolved_settings.circuit_breaker_failure_threshold,
+                recovery_timeout_seconds=resolved_settings.circuit_breaker_recovery_timeout_seconds,
+                half_open_success_threshold=resolved_settings.circuit_breaker_half_open_success_threshold,
             ),
             metrics=runtime_metrics,
         )
@@ -351,7 +425,7 @@ def create_app(
             request_id=payload.user,
         )
         runtime.metrics.observe_decision(decision.latency_ms)
-        proposed = _apply_threshold(decision, runtime.settings.router_threshold)
+        proposed = _apply_threshold(decision, _effective_threshold(runtime.settings))
 
         try:
             response, served_tier, fallback = await _complete_with_fallback(
