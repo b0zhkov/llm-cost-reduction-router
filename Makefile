@@ -45,7 +45,7 @@ docker-build:
 	docker build -f docker/gateway.Dockerfile -t llm-cost-reduction-router:local .
 
 docker-train:
-	docker build -f docker/training.Dockerfile -t llm-cost-reduction-router-train:local .
+	docker build -f docker/training.Dockerfile --build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu -t llm-cost-reduction-router-train:local .
 
 docker-router:
 	docker build -f docker/router.Dockerfile -t llm-cost-reduction-router-scorer:local .
