@@ -1,0 +1,38 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "llm-cost-router.router.fullname" . }}
+  labels:
+    {{- include "llm-cost-router.labels" . | nindent 4 }}
+    app.kubernetes.io/component: router
+spec:
+  type: {{ .Values.router.service.type }}
+  selector:
+    {{- include "llm-cost-router.router.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.router.service.port }}
+      targetPort: http
+      protocol: TCP
+      {{- if and (eq .Values.router.service.type "NodePort") .Values.router.service.nodePort }}
+      nodePort: {{ .Values.router.service.nodePort }}
+      {{- end }}
+{{- if .Values.canary.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "llm-cost-router.canary.fullname" . }}
+  labels:
+    {{- include "llm-cost-router.labels" . | nindent 4 }}
+    app.kubernetes.io/component: router-canary
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "llm-cost-router.canary.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.router.service.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}
