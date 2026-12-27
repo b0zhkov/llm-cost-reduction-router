@@ -1,0 +1,6 @@
+cluster_name      = "llm-cost-router"
+namespace         = "llm-router"
+release_name      = "llm-cost-router"
+gateway_host_port = 8000
+router_host_port  = 8001
+# node_image      = "kindest/node:v1.31.2"

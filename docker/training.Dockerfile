@@ -1,7 +1,19 @@
 # syntax=docker/dockerfile:1.7
 # Dedicated PyTorch training image (ADR-002). Never used on the request path.
+#
+# CI and CPU laptops should keep the default CPU wheel index so the image
+# builds in about a minute instead of pulling multi-GB CUDA wheels:
+#   docker build -f docker/training.Dockerfile -t llm-cost-reduction-router-train:local .
+#
+# Local 8 GB VRAM training can override the index (CUDA 12.4 wheels):
+#   docker build -f docker/training.Dockerfile \
+#     --build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cu124 \
+#     -t llm-cost-reduction-router-train:gpu .
+# GPU containers still need the NVIDIA runtime (`--gpus all`) at `docker run`.
 
 FROM python:3.11-slim AS builder
+
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -15,7 +27,7 @@ COPY src ./src
 COPY data ./data
 
 RUN python -m pip install --upgrade pip \
-    && python -m pip install --prefix=/install torch --index-url https://download.pytorch.org/whl/cpu \
+    && python -m pip install --prefix=/install torch --index-url "${TORCH_INDEX_URL}" \
     && python -m pip install --prefix=/install ".[train]"
 
 

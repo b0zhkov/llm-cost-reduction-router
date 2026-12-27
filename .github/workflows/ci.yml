@@ -43,16 +43,19 @@ jobs:
         include:
           - dockerfile: docker/gateway.Dockerfile
             tag: llm-cost-reduction-router:ci
+            build_args: ""
           - dockerfile: docker/router.Dockerfile
             tag: llm-cost-reduction-router-scorer:ci
+            build_args: ""
           - dockerfile: docker/training.Dockerfile
             tag: llm-cost-reduction-router-train:ci
+            build_args: "--build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu"
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
       - name: Build ${{ matrix.dockerfile }}
-        run: docker build -f ${{ matrix.dockerfile }} -t ${{ matrix.tag }} .
+        run: docker build -f ${{ matrix.dockerfile }} ${{ matrix.build_args }} -t ${{ matrix.tag }} .
 
   train-calibrate-onnx-gate:
     runs-on: ubuntu-latest
@@ -104,3 +107,134 @@ jobs:
 
       - name: Full suite including ONNX router-service and gateway integration
         run: pytest --cov=llm_router --cov-report=term-missing
+
+  helm-lint-and-template:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.16.4
+
+      - name: Install kubeconform
+        run: |
+          curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz \
+            | tar -xz -C /tmp
+          sudo install -m 0755 /tmp/kubeconform /usr/local/bin/kubeconform
+
+      - name: Helm lint
+        run: helm lint charts/llm-cost-router
+
+      - name: Helm template default, kind, and prod overlays
+        run: |
+          helm template ci charts/llm-cost-router --namespace llm-router \
+            > /tmp/render-default.yaml
+          helm template ci charts/llm-cost-router --namespace llm-router \
+            --values charts/llm-cost-router/values-kind.yaml \
+            > /tmp/render-kind.yaml
+          helm template ci charts/llm-cost-router --namespace llm-router \
+            --values charts/llm-cost-router/values-prod.yaml \
+            > /tmp/render-prod.yaml
+          helm template ci charts/llm-cost-router --namespace llm-router \
+            --values charts/llm-cost-router/values-kind.yaml \
+            --set canary.enabled=true \
+            --set trainingJob.enabled=true \
+            > /tmp/render-canary-train.yaml
+
+      - name: Validate rendered manifests with kubeconform
+        run: |
+          kubeconform -strict -summary -ignore-missing-schemas \
+            /tmp/render-default.yaml \
+            /tmp/render-kind.yaml \
+            /tmp/render-prod.yaml \
+            /tmp/render-canary-train.yaml
+
+      - name: Assert probe and security contracts
+        run: |
+          python -m pip install --quiet pyyaml
+          python - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          docs = list(yaml.safe_load_all(Path("/tmp/render-kind.yaml").read_text()))
+          deployments = [d for d in docs if d and d.get("kind") == "Deployment"]
+          assert deployments, "expected Deployments in values-kind render"
+          for dep in deployments:
+              name = dep["metadata"]["name"]
+              container = dep["spec"]["template"]["spec"]["containers"][0]
+              if "redis" in name:
+                  continue
+              for probe in ("startupProbe", "readinessProbe", "livenessProbe"):
+                  assert probe in container, f"{name} missing {probe}"
+              sec = container["securityContext"]
+              assert sec["allowPrivilegeEscalation"] is False
+              assert "ALL" in sec["capabilities"]["drop"]
+              assert sec["runAsNonRoot"] is True
+          print("kind overlay probe and security contracts hold")
+          PY
+
+  terraform-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: terraform fmt
+        run: terraform fmt -check -recursive infra/terraform
+
+      - name: terraform validate modules and environments
+        run: |
+          set -euo pipefail
+          for dir in \
+            infra/terraform/modules/helm-release \
+            infra/terraform/environments/local-kind \
+            infra/terraform/environments/aws-eks
+          do
+            echo "==> ${dir}"
+            terraform -chdir="${dir}" init -backend=false -input=false
+            terraform -chdir="${dir}" validate
+          done
+
+  kind-k8s-smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.16.4
+
+      - name: Install kind
+        run: |
+          curl -fsSL --connect-timeout 3 --max-time 30 https://kind.sigs.k8s.io/dl/v0.25.0/kind-linux-amd64 -o /tmp/kind
+          sudo install -m 0755 /tmp/kind /usr/local/bin/kind
+          kind version
+
+      - name: Create kind cluster, deploy chart, and smoke test
+        env:
+          KEEP_CLUSTER: "0"
+          # GitHub Actions NodePort mappings can accept TCP and then hang.
+          # Port-forward talks to the live Services through the API server.
+          USE_PORT_FORWARD: "1"
+        run: ./scripts/kind-smoke-test.sh
+
+      - name: Dump cluster state on failure
+        if: failure()
+        run: |
+          kubectl get nodes -o wide || true
+          kubectl get all,svc -n llm-router || true
+          kubectl describe pods -n llm-router || true
+          kubectl logs -n llm-router -l app.kubernetes.io/component=gateway --tail=100 || true
+          kubectl logs -n llm-router -l app.kubernetes.io/component=router --tail=100 || true

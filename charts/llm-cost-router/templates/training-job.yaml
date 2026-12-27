@@ -1,0 +1,67 @@
+{{- if .Values.trainingJob.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "llm-cost-router.training.fullname" . }}
+  labels:
+    {{- include "llm-cost-router.labels" . | nindent 4 }}
+    app.kubernetes.io/component: training
+spec:
+  backoffLimit: {{ .Values.trainingJob.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.trainingJob.activeDeadlineSeconds }}
+  ttlSecondsAfterFinished: {{ .Values.trainingJob.ttlSecondsAfterFinished }}
+  template:
+    metadata:
+      labels:
+        {{- include "llm-cost-router.training.selectorLabels" . | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ include "llm-cost-router.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.trainingJob.podSecurityContext | nindent 8 }}
+      containers:
+        - name: train
+          image: "{{ .Values.trainingJob.image.repository }}:{{ .Values.trainingJob.image.tag }}"
+          imagePullPolicy: {{ .Values.trainingJob.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.trainingJob.containerSecurityContext | nindent 12 }}
+          command:
+            - llm-router-train
+            - --mode
+            - {{ .Values.trainingJob.mode | quote }}
+            - --epochs
+            - {{ .Values.trainingJob.epochs | quote }}
+            - --seed
+            - {{ .Values.trainingJob.seed | quote }}
+            - --output-dir
+            - {{ .Values.trainingJob.outputDir | quote }}
+          resources:
+            {{- toYaml .Values.trainingJob.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: models
+              mountPath: /opt/llm-router/models
+            - name: reports
+              mountPath: /opt/llm-router/eval/reports
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: models
+          emptyDir: {}
+        - name: reports
+          emptyDir: {}
+      {{- with .Values.trainingJob.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.trainingJob.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

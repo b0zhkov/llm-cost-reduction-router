@@ -1,0 +1,178 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "llm-cost-router.router.fullname" . }}
+  labels:
+    {{- include "llm-cost-router.labels" . | nindent 4 }}
+    app.kubernetes.io/component: router
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.router.replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "llm-cost-router.router.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.router.service.port | quote }}
+        prometheus.io/path: /metrics
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "llm-cost-router.router.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "llm-cost-router.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.router.podSecurityContext | nindent 8 }}
+      containers:
+        - name: router
+          image: "{{ .Values.router.image.repository }}:{{ .Values.router.image.tag }}"
+          imagePullPolicy: {{ .Values.router.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.router.containerSecurityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.router.service.port }}
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: {{ include "llm-cost-router.fullname" . }}-config
+          env:
+            - name: ROUTER_MODEL_VERSION
+              value: {{ .Values.router.modelVersion | quote }}
+            - name: ROUTER_AUTO_BOOTSTRAP
+              value: {{ .Values.router.autoBootstrap | quote }}
+          startupProbe:
+            httpGet:
+              path: {{ .Values.router.probes.startup.path }}
+              port: http
+            periodSeconds: {{ .Values.router.probes.startup.periodSeconds }}
+            timeoutSeconds: {{ .Values.router.probes.startup.timeoutSeconds }}
+            failureThreshold: {{ .Values.router.probes.startup.failureThreshold }}
+          readinessProbe:
+            httpGet:
+              path: {{ .Values.router.probes.readiness.path }}
+              port: http
+            periodSeconds: {{ .Values.router.probes.readiness.periodSeconds }}
+            timeoutSeconds: {{ .Values.router.probes.readiness.timeoutSeconds }}
+            failureThreshold: {{ .Values.router.probes.readiness.failureThreshold }}
+          livenessProbe:
+            httpGet:
+              path: {{ .Values.router.probes.liveness.path }}
+              port: http
+            periodSeconds: {{ .Values.router.probes.liveness.periodSeconds }}
+            timeoutSeconds: {{ .Values.router.probes.liveness.timeoutSeconds }}
+            failureThreshold: {{ .Values.router.probes.liveness.failureThreshold }}
+          resources:
+            {{- toYaml .Values.router.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        # Keep /opt/router-model on the image filesystem so the baked ONNX
+        # bundle remains visible. An emptyDir mount would hide those files.
+      {{- with .Values.router.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.router.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.router.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+{{- if .Values.canary.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "llm-cost-router.canary.fullname" . }}
+  labels:
+    {{- include "llm-cost-router.labels" . | nindent 4 }}
+    app.kubernetes.io/component: router-canary
+spec:
+  replicas: {{ .Values.canary.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "llm-cost-router.canary.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.router.service.port | quote }}
+        prometheus.io/path: /metrics
+      labels:
+        {{- include "llm-cost-router.canary.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "llm-cost-router.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.router.podSecurityContext | nindent 8 }}
+      containers:
+        - name: router-canary
+          image: "{{ .Values.canary.image.repository }}:{{ .Values.canary.image.tag }}"
+          imagePullPolicy: {{ .Values.canary.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.router.containerSecurityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.router.service.port }}
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: {{ include "llm-cost-router.fullname" . }}-config
+          env:
+            - name: ROUTER_MODEL_VERSION
+              value: {{ .Values.canary.modelVersion | quote }}
+            - name: ROUTER_THRESHOLD
+              value: {{ .Values.canary.threshold | quote }}
+            - name: ROUTER_AUTO_BOOTSTRAP
+              value: {{ .Values.router.autoBootstrap | quote }}
+          startupProbe:
+            httpGet:
+              path: {{ .Values.router.probes.startup.path }}
+              port: http
+            periodSeconds: {{ .Values.router.probes.startup.periodSeconds }}
+            timeoutSeconds: {{ .Values.router.probes.startup.timeoutSeconds }}
+            failureThreshold: {{ .Values.router.probes.startup.failureThreshold }}
+          readinessProbe:
+            httpGet:
+              path: {{ .Values.router.probes.readiness.path }}
+              port: http
+            periodSeconds: {{ .Values.router.probes.readiness.periodSeconds }}
+            timeoutSeconds: {{ .Values.router.probes.readiness.timeoutSeconds }}
+            failureThreshold: {{ .Values.router.probes.readiness.failureThreshold }}
+          livenessProbe:
+            httpGet:
+              path: {{ .Values.router.probes.liveness.path }}
+              port: http
+            periodSeconds: {{ .Values.router.probes.liveness.periodSeconds }}
+            timeoutSeconds: {{ .Values.router.probes.liveness.timeoutSeconds }}
+            failureThreshold: {{ .Values.router.probes.liveness.failureThreshold }}
+          resources:
+            {{- toYaml .Values.canary.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}

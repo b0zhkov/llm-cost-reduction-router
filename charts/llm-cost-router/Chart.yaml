@@ -1,0 +1,18 @@
+apiVersion: v2
+name: llm-cost-router
+description: OpenAI-compatible LLM cost-reduction gateway, ONNX router-service, Redis, and optional training Job.
+type: application
+version: 0.3.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.27.0-0"
+home: https://github.com/b0zhkov/llm-cost-reduction-router
+sources:
+  - https://github.com/b0zhkov/llm-cost-reduction-router
+keywords:
+  - llm
+  - router
+  - onnx
+  - fastapi
+  - kubernetes
+maintainers:
+  - name: Georgi Bozhkov

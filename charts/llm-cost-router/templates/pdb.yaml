@@ -1,0 +1,27 @@
+{{- if .Values.pdb.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "llm-cost-router.gateway.fullname" . }}
+  labels:
+    {{- include "llm-cost-router.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+spec:
+  minAvailable: {{ .Values.pdb.gateway.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "llm-cost-router.gateway.selectorLabels" . | nindent 6 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "llm-cost-router.router.fullname" . }}
+  labels:
+    {{- include "llm-cost-router.labels" . | nindent 4 }}
+    app.kubernetes.io/component: router
+spec:
+  minAvailable: {{ .Values.pdb.router.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "llm-cost-router.router.selectorLabels" . | nindent 6 }}
+{{- end }}

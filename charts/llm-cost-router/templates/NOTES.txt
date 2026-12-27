@@ -1,0 +1,56 @@
+LLM Cost Reduction Router {{ .Chart.AppVersion }} is installed as release {{ .Release.Name }}.
+
+Namespace: {{ .Release.Namespace }}
+
+1. Wait for the serving pods to become Ready (startupProbe covers ONNX load):
+
+   kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "llm-cost-router.gateway.fullname" . }}
+   kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "llm-cost-router.router.fullname" . }}
+
+2. Port-forward the gateway and send a Chat Completions request:
+
+   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "llm-cost-router.gateway.fullname" . }} 8000:{{ .Values.gateway.service.port }}
+
+   curl -s http://127.0.0.1:8000/healthz
+   curl -s http://127.0.0.1:8000/readyz
+   curl -s http://127.0.0.1:8000/metrics | head
+   curl -sD - http://127.0.0.1:8000/v1/chat/completions \
+     -H "Content-Type: application/json" \
+     -d '{"model":"local-llama","messages":[{"role":"user","content":"Say hello in one sentence."}],"temperature":0}'
+
+   Successful responses include X-Router-Tier and X-Router-Variant.
+
+3. Inspect the ONNX router-service:
+
+   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "llm-cost-router.router.fullname" . }} 8001:{{ .Values.router.service.port }}
+   curl -s http://127.0.0.1:8001/readyz
+
+{{- if .Values.canary.enabled }}
+
+4. Canary v2 is enabled at weight {{ .Values.canary.weight }} (shadow={{ .Values.canary.shadowEnabled }}).
+   Watch X-Router-Variant for v1 vs v2, then promote by raising canary.weight.
+{{- else }}
+
+4. Start a canary rollout of router v2:
+
+   helm upgrade {{ .Release.Name }} charts/llm-cost-router -n {{ .Release.Namespace }} --reuse-values --set canary.enabled=true
+{{- end }}
+
+{{- if .Values.trainingJob.enabled }}
+
+5. Training Job {{ include "llm-cost-router.training.fullname" . }} is running.
+   kubectl -n {{ .Release.Namespace }} logs job/{{ include "llm-cost-router.training.fullname" . }} -f
+{{- else }}
+
+5. Run the optional PyTorch training + ONNX export Job:
+
+   helm upgrade {{ .Release.Name }} charts/llm-cost-router -n {{ .Release.Namespace }} --reuse-values --set trainingJob.enabled=true
+{{- end }}
+
+{{- if .Values.autoscaling.enabled }}
+
+HPA is enabled for gateway and router-service. Inspect with:
+   kubectl -n {{ .Release.Namespace }} get hpa
+{{- end }}
+
+Probes: /healthz is liveness, /readyz is readiness and startup. See docs/kubernetes-guide.md.
