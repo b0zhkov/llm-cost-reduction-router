@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
+from collections.abc import AsyncIterator
 
 from llm_router.backends.base import BackendError
 from llm_router.routing.heuristic import conversation_text
@@ -16,6 +17,7 @@ from llm_router.schemas import (
     CompletionUsage,
     Tier,
 )
+from llm_router.streaming import mock_completion_chunks
 
 
 class MockLLMBackend:
@@ -68,6 +70,26 @@ class MockLLMBackend:
                 total_tokens=prompt_tokens + completion_tokens,
             ),
         )
+
+    async def stream(self, request: ChatCompletionRequest) -> AsyncIterator[bytes]:
+        response = await self.complete(request)
+        content = ""
+        if response.choices and isinstance(response.choices[0].message.content, str):
+            content = response.choices[0].message.content
+        usage = response.usage
+        prompt_tokens = usage.prompt_tokens if usage is not None else 1
+        completion_tokens = usage.completion_tokens if usage is not None else 1
+        for chunk in mock_completion_chunks(
+            completion_id=response.id,
+            created=response.created,
+            model=response.model,
+            content=content,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+        ):
+            if self.latency_ms > 0:
+                await asyncio.sleep(self.latency_ms / 4000.0)
+            yield chunk
 
     async def health(self) -> bool:
         return not self.fail

@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
 from llm_router.backends.base import BackendError, LLMBackend
 from llm_router.backends.http_backend import OpenAICompatibleBackend
@@ -23,7 +23,12 @@ from llm_router.cache.store import (
     request_is_cacheable,
 )
 from llm_router.config import BackendMode, Settings, get_settings
-from llm_router.cost import estimate_savings_usd, estimate_tier_cost, usage_from_response
+from llm_router.cost import (
+    estimate_savings_usd,
+    estimate_tier_cost,
+    usage_from_response,
+    usage_from_stream_text,
+)
 from llm_router.observability.metrics import Metrics
 from llm_router.routing.base import RouterProtocol
 from llm_router.routing.canary import CanaryShadowRouter
@@ -39,6 +44,15 @@ from llm_router.schemas import (
     ModelList,
     RoutingDecision,
     Tier,
+)
+from llm_router.streaming import (
+    SSE_DONE,
+    SSE_MEDIA_TYPE,
+    event_has_token,
+    extract_delta_text,
+    extract_usage,
+    format_sse,
+    split_sse_buffer,
 )
 from llm_router.threshold import HEURISTIC_DEFAULT_TAU, resolve_router_threshold
 
@@ -236,6 +250,74 @@ async def _complete_with_fallback(
     return response, Tier.FRONTIER, fallback
 
 
+async def _iterate_backend_stream(
+    backend: LLMBackend, payload: ChatCompletionRequest
+) -> AsyncIterator[bytes]:
+    stream = backend.stream(payload)
+    async for chunk in stream:
+        yield chunk
+
+
+async def _prime_stream(
+    backend: LLMBackend, payload: ChatCompletionRequest
+) -> tuple[bytes, AsyncIterator[bytes]]:
+    agen = _iterate_backend_stream(backend, payload)
+    first = await agen.__anext__()
+    return first, agen
+
+
+async def _chain_first(first: bytes, rest: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+    yield first
+    async for chunk in rest:
+        yield chunk
+
+
+async def _open_stream_with_fallback(
+    runtime: GatewayRuntime,
+    payload: ChatCompletionRequest,
+    proposed: Tier,
+) -> tuple[AsyncIterator[bytes], Tier, bool, str]:
+    fallback = False
+    tier = proposed
+    if proposed is Tier.LOCAL and not runtime.circuit_breaker.allow_request():
+        logger.warning("local circuit open; escalating streaming request to frontier")
+        tier = Tier.FRONTIER
+        fallback = True
+
+    if tier is Tier.LOCAL:
+        started = time.perf_counter()
+        try:
+            first, rest = await _prime_stream(runtime.local_backend, payload)
+        except Exception as exc:
+            runtime.metrics.observe_upstream(Tier.LOCAL, time.perf_counter() - started)
+            runtime.circuit_breaker.record_failure()
+            runtime.metrics.set_circuit_state(runtime.circuit_breaker.state)
+            logger.warning("local stream failed (%s); falling back to frontier", exc)
+            fallback = True
+            tier = Tier.FRONTIER
+        else:
+            runtime.metrics.observe_upstream(Tier.LOCAL, time.perf_counter() - started)
+            runtime.circuit_breaker.record_success()
+            runtime.metrics.set_circuit_state(runtime.circuit_breaker.state)
+            model = payload.model or runtime.settings.local_model_name
+            return _chain_first(first, rest), Tier.LOCAL, False, model
+
+    started = time.perf_counter()
+    try:
+        first, rest = await _prime_stream(runtime.frontier_backend, payload)
+    except Exception as exc:
+        runtime.metrics.observe_upstream(Tier.FRONTIER, time.perf_counter() - started)
+        runtime.metrics.record_request(Tier.FRONTIER, "error")
+        model = payload.model or runtime.settings.frontier_model_name
+        runtime.metrics.record_stream_error(Tier.FRONTIER, model)
+        raise HTTPException(
+            status_code=502, detail=f"frontier backend stream failed: {exc}"
+        ) from exc
+    runtime.metrics.observe_upstream(Tier.FRONTIER, time.perf_counter() - started)
+    model = payload.model or runtime.settings.frontier_model_name
+    return _chain_first(first, rest), Tier.FRONTIER, fallback, model
+
+
 async def _fetch_service_tau(base_url: str, timeout_ms: int) -> float | None:
     """Read the serving tau advertised by router-service."""
 
@@ -298,6 +380,122 @@ async def _settings_with_resolved_threshold(settings: Settings) -> Settings:
     if service_tau is not None:
         logger.info("loaded optimal_tau=%.4f from router-service", tau)
     return settings.model_copy(update={"router_threshold": tau})
+
+
+async def _stream_chat_completions(
+    runtime: GatewayRuntime, payload: ChatCompletionRequest
+) -> StreamingResponse:
+    """Route, then passthrough an OpenAI-compatible SSE stream.
+
+    Streaming requests bypass the completion cache: a cached JSON body is not a
+    valid token stream, and replaying cached tokens would hide TTFT. Shadow
+    scoring stays non-blocking because ``score_messages`` already schedules it
+    as a background task before the upstream stream starts.
+    """
+
+    started = time.perf_counter()
+    decision = await score_messages(
+        runtime.router,
+        payload.messages,
+        request_id=payload.user,
+    )
+    runtime.metrics.observe_decision(decision.latency_ms)
+    proposed = _apply_threshold(decision, _effective_threshold(runtime.settings))
+
+    try:
+        chunks, served_tier, fallback, model = await _open_stream_with_fallback(
+            runtime, payload, proposed
+        )
+    except HTTPException:
+        runtime.metrics.observe_request(time.perf_counter() - started)
+        raise
+    except BackendError as exc:
+        runtime.metrics.record_request(proposed, "error")
+        runtime.metrics.observe_request(time.perf_counter() - started)
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    header_fallback = fallback or decision.fallback
+    score = _decision_score(decision)
+    prompt_usage = usage_from_stream_text(payload, "", None)
+    header_savings = estimate_savings_usd(prompt_usage, served_tier, runtime.settings)
+    headers = _headers(
+        tier=served_tier,
+        confidence=decision.calibrated_prob,
+        cache_status=CACHE_BYPASS,
+        fallback=header_fallback,
+        savings_usd=header_savings,
+        score=score,
+        variant=decision.variant,
+    )
+    headers["Cache-Control"] = "no-cache"
+    headers["X-Accel-Buffering"] = "no"
+
+    async def events() -> AsyncIterator[bytes]:
+        ttft_recorded = False
+        saw_done = False
+        completion_parts: list[str] = []
+        usage_payload: dict[str, int] | None = None
+        buffer = ""
+        try:
+            async for raw in chunks:
+                buffer += raw.decode("utf-8", errors="replace")
+                parsed, buffer = split_sse_buffer(buffer)
+                for data in parsed:
+                    if data.strip() == "[DONE]":
+                        saw_done = True
+                    text = extract_delta_text(data)
+                    if text:
+                        completion_parts.append(text)
+                    usage = extract_usage(data)
+                    if usage is not None:
+                        usage_payload = usage
+                    if not ttft_recorded and event_has_token(data):
+                        runtime.metrics.observe_ttft(
+                            served_tier, model, time.perf_counter() - started
+                        )
+                        ttft_recorded = True
+                yield raw
+            if buffer.strip():
+                parsed, _ = split_sse_buffer(buffer + "\n\n")
+                for data in parsed:
+                    if data.strip() == "[DONE]":
+                        saw_done = True
+                    text = extract_delta_text(data)
+                    if text:
+                        completion_parts.append(text)
+            if not saw_done:
+                yield SSE_DONE
+            final_usage = usage_from_stream_text(
+                payload, "".join(completion_parts), usage_payload
+            )
+            savings = estimate_savings_usd(final_usage, served_tier, runtime.settings)
+            runtime.metrics.add_savings(savings)
+            runtime.metrics.add_cost(
+                estimate_tier_cost(final_usage, served_tier, runtime.settings)
+            )
+            runtime.metrics.record_request(served_tier, "success")
+        except Exception as exc:
+            logger.warning("stream failed after headers were sent: %s", exc)
+            runtime.metrics.record_stream_error(served_tier, model)
+            runtime.metrics.record_request(served_tier, "error")
+            if served_tier is Tier.LOCAL:
+                runtime.circuit_breaker.record_failure()
+                runtime.metrics.set_circuit_state(runtime.circuit_breaker.state)
+            yield format_sse(
+                {
+                    "error": {
+                        "message": f"upstream stream failed: {exc}",
+                        "type": "upstream_error",
+                    }
+                }
+            )
+            yield SSE_DONE
+        finally:
+            elapsed = time.perf_counter() - started
+            runtime.metrics.observe_stream_duration(served_tier, model, elapsed)
+            runtime.metrics.observe_request(elapsed)
+
+    return StreamingResponse(events(), media_type=SSE_MEDIA_TYPE, headers=headers)
 
 
 def create_app(
@@ -383,15 +581,12 @@ def create_app(
         )
 
     @app.post("/v1/chat/completions")
-    async def chat_completions(payload: ChatCompletionRequest, request: Request) -> JSONResponse:
+    async def chat_completions(payload: ChatCompletionRequest, request: Request) -> Response:
         runtime = _runtime(request)
         if not runtime.ready:
             raise HTTPException(status_code=503, detail="gateway is not ready")
         if payload.stream:
-            raise HTTPException(
-                status_code=400,
-                detail="streaming is not supported in Phase 0; omit stream or set stream=false",
-            )
+            return await _stream_chat_completions(runtime, payload)
 
         started = time.perf_counter()
         cacheable = request_is_cacheable(payload, runtime.settings)

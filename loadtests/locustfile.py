@@ -63,10 +63,12 @@ class GatewayUser(HttpUser):
     @task
     def chat_completions(self) -> None:
         prompt = random.choice(PROMPTS)
+        stream = random.random() < 0.35
         payload: dict[str, Any] = {
             "model": "local-llama",
             "messages": [{"role": "user", "content": prompt["content"]}],
             "temperature": 0,
+            "stream": stream,
         }
         with self.client.post(
             "/v1/chat/completions",
@@ -85,5 +87,8 @@ class GatewayUser(HttpUser):
                 return
             if not variant:
                 response.failure("missing X-Router-Variant")
+                return
+            if stream and "data: [DONE]" not in response.text:
+                response.failure("streaming response missing data: [DONE]")
                 return
             response.success()

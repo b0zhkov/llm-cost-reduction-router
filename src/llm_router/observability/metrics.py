@@ -112,6 +112,56 @@ class Metrics:
             "Gateway-observed router-service scoring latency in seconds.",
             registry=self.registry,
         )
+        self.ttft = Histogram(
+            "llm_router_ttft_seconds",
+            "Time to first streamed token in seconds.",
+            labelnames=("tier", "model"),
+            buckets=(
+                0.01,
+                0.025,
+                0.05,
+                0.1,
+                0.25,
+                0.5,
+                1.0,
+                2.5,
+                5.0,
+                10.0,
+                30.0,
+                60.0,
+                120.0,
+            ),
+            registry=self.registry,
+        )
+        self.stream_duration = Histogram(
+            "llm_router_stream_duration_seconds",
+            "Total Chat Completions stream duration in seconds.",
+            labelnames=("tier", "model"),
+            buckets=(
+                0.01,
+                0.025,
+                0.05,
+                0.1,
+                0.25,
+                0.5,
+                1.0,
+                2.5,
+                5.0,
+                10.0,
+                30.0,
+                60.0,
+                120.0,
+                300.0,
+                900.0,
+            ),
+            registry=self.registry,
+        )
+        self.stream_errors = Counter(
+            "llm_router_stream_errors_total",
+            "Streaming Chat Completions that failed before a clean [DONE].",
+            labelnames=("tier", "model"),
+            registry=self.registry,
+        )
         self.circuit_state.set(_STATE_VALUE[CircuitState.CLOSED])
 
     def observe_decision(self, latency_ms: float) -> None:
@@ -156,6 +206,15 @@ class Metrics:
 
     def observe_router_service_latency(self, latency_ms: float) -> None:
         self.router_service_latency.observe(max(latency_ms, 0.0) / 1000.0)
+
+    def observe_ttft(self, tier: Tier, model: str, latency_seconds: float) -> None:
+        self.ttft.labels(tier=tier.value, model=model).observe(max(latency_seconds, 0.0))
+
+    def observe_stream_duration(self, tier: Tier, model: str, latency_seconds: float) -> None:
+        self.stream_duration.labels(tier=tier.value, model=model).observe(max(latency_seconds, 0.0))
+
+    def record_stream_error(self, tier: Tier, model: str) -> None:
+        self.stream_errors.labels(tier=tier.value, model=model).inc()
 
     def render(self) -> bytes:
         return generate_latest(self.registry)

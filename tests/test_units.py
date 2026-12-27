@@ -99,12 +99,16 @@ def test_heuristic_handles_multimodal_content_and_multi_turn() -> None:
     assert 0.0 <= decision.calibrated_prob <= 1.0
 
 
-def test_streaming_requests_are_rejected(client: TestClient) -> None:
-    response = client.post(
+def test_streaming_requests_are_accepted(client: TestClient) -> None:
+    with client.stream(
+        "POST",
         "/v1/chat/completions",
         json=chat_payload("hello", extra={"stream": True}),
-    )
-    assert response.status_code == 400
+    ) as response:
+        body = "".join(response.iter_text())
+    assert response.status_code == 200
+    assert "text/event-stream" in response.headers["content-type"]
+    assert "data: [DONE]" in body
 
 
 def test_frontier_failure_returns_502() -> None:

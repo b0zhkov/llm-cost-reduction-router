@@ -52,6 +52,7 @@ _PROMQL_IGNORE = {
     "reason",
     "service",
     "model_version",
+    "model",
 }
 
 
@@ -112,6 +113,7 @@ def test_prometheus_config_and_alerts_parse_and_use_real_metrics() -> None:
     assert "LLMRouterCircuitBreakerOpen" in alert_names
     assert "LLMRouterFallbackRateSpike" in alert_names
     assert "LLMRouterShadowDisagreementSpike" in alert_names
+    assert "LLMRouterTtftP95High" in alert_names
 
 
 def test_grafana_dashboard_is_valid_and_uses_real_metrics() -> None:
@@ -138,6 +140,8 @@ def test_grafana_dashboard_is_valid_and_uses_real_metrics() -> None:
     assert "Cache hit rate" in titles
     assert "Circuit breaker and fallback rate" in titles
     assert "Shadow disagreement rate" in titles
+    assert "Streaming TTFT p50 / p95" in titles
+    assert "Stream duration p95 and stream errors" in titles
 
 
 def test_loadtest_scripts_exist_and_locustfile_parses() -> None:
