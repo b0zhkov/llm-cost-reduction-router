@@ -1,0 +1,35 @@
+# 8 GB VRAM QLoRA defaults for 3B-4B local models (Gemma / Qwen / BgGPT).
+# Validate without a GPU:
+#   llm-router-qlora --config configs/qlora_8gb.yaml --dry-run
+stage: sft
+base_model: Qwen/Qwen2.5-3B-Instruct
+model_params_billions: 3.8
+quantization_bits: 4
+quant_type: nf4
+double_quant: true
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.05
+target_modules:
+  - q_proj
+  - k_proj
+  - v_proj
+  - o_proj
+  - gate_proj
+  - up_proj
+  - down_proj
+max_seq_len: 1024
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 8
+gradient_checkpointing: true
+optim: paged_adamw_8bit
+vram_limit_gb: 8.0
+learning_rate: 0.0002
+num_train_epochs: 1.0
+warmup_ratio: 0.03
+logging_steps: 5
+save_steps: 50
+dataset_path: data/sft_sample.jsonl
+output_dir: models/qlora-sft
+seed: 13
+bf16: true

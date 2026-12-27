@@ -79,7 +79,7 @@ jobs:
         run: mypy src
 
       - name: Training pipeline tests
-        run: pytest tests/test_training_pipeline.py --cov=llm_router.training --cov-config=.coveragerc-train --cov-report=term-missing
+        run: pytest tests/test_training_pipeline.py tests/test_qlora.py --cov=llm_router.training --cov-config=.coveragerc-train --cov-report=term-missing
 
       - name: Train, calibrate, and export ONNX
         run: llm-router-train --mode tiny --output-dir models/tiny-router --epochs 12 --seed 13
@@ -107,6 +107,41 @@ jobs:
 
       - name: Full suite including ONNX router-service and gateway integration
         run: pytest --cov=llm_router --cov-report=term-missing
+
+  phase4-observability-qlora:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install package and development tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,serve]"
+
+      - name: Observability, load-test, and QLoRA dry-run tests
+        run: pytest tests/test_observability_and_loadtests.py tests/test_qlora.py
+
+      - name: QLoRA 8 GB dry-run
+        run: llm-router-qlora --config configs/qlora_8gb.yaml --dry-run
+
+      - name: Install promtool
+        run: |
+          curl -fsSL --connect-timeout 5 --max-time 60 \
+            https://github.com/prometheus/prometheus/releases/download/v2.55.1/prometheus-2.55.1.linux-amd64.tar.gz \
+            | tar -xz -C /tmp
+          sudo install -m 0755 /tmp/prometheus-2.55.1.linux-amd64/promtool /usr/local/bin/promtool
+
+      - name: Validate Prometheus config and alert rules
+        run: |
+          promtool check rules deploy/prometheus/alerts.yml
+          promtool check config deploy/prometheus/prometheus.yml
 
   helm-lint-and-template:
     runs-on: ubuntu-latest

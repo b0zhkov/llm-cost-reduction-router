@@ -47,6 +47,8 @@ def test_metrics_exposes_prometheus_series(client: TestClient) -> None:
     assert "llm_router_requests_total" in text
     assert "llm_router_decision_latency_seconds" in text
     assert "llm_router_upstream_latency_seconds" in text
+    assert "llm_router_request_latency_seconds" in text
     assert "llm_router_cache_misses_total" in text
     assert "llm_router_circuit_breaker_state" in text
     assert "llm_router_estimated_savings_usd_total" in text
+    assert "llm_router_estimated_cost_usd_total" in text

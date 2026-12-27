@@ -1,11 +1,12 @@
 # LLM Cost Reduction Router
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![CI](https://github.com/b0zhkov/llm-cost-reduction-router/actions/workflows/ci.yml/badge.svg)](https://github.com/b0zhkov/llm-cost-reduction-router/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 An OpenAI-compatible gateway that routes Chat Completions across a cheap **local** tier and a stronger **frontier** tier. The goal is lower spend at a controlled quality point, not a silent quality drop and not an always-frontier bill.
 
-Phase 0 ships the production-shaped foundation: typed FastAPI gateway, heuristic router behind a stable protocol, circuit breaker, cache, Prometheus metrics, multi-stage non-root Docker, and CI. Phase 1 trains a calibrated router in PyTorch (tiny CPU backbone for CI, DeBERTa/ModernBERT/XLM-R for GPU), fits temperature scaling, exports ONNX, and gates Pareto regressions. Phase 2 serves that ONNX artifact from a dedicated `router-service` microservice and adds shadow/canary rollouts on the gateway request path. **Phase 3** packages the stack as a Helm chart, provisions clusters with Terraform, and proves the release on a live `kind` cluster in CI.
+Phase 0 ships the production-shaped foundation: typed FastAPI gateway, heuristic router behind a stable protocol, circuit breaker, cache, Prometheus metrics, multi-stage non-root Docker, and CI. Phase 1 trains a calibrated router in PyTorch (tiny CPU backbone for CI, DeBERTa/ModernBERT/XLM-R for GPU), fits temperature scaling, exports ONNX, and gates Pareto regressions. Phase 2 serves that ONNX artifact from a dedicated `router-service` microservice and adds shadow/canary rollouts. Phase 3 packages the stack as a Helm chart, provisions clusters with Terraform, and proves the release on a live `kind` cluster in CI. **Phase 4** adds Prometheus/Grafana alerting, k6/Locust load tests, and 8 GB VRAM QLoRA post-training for the local models.
 
 ## Problem
 
@@ -14,70 +15,107 @@ Two existing apps already speak OpenAI Chat Completions:
 - [`ai_sanitizator-main`](https://github.com/b0zhkov/ai_sanitizator-main) — sanitizes and rewrites text. Local llama.cpp rewrites can run for minutes and send extra fields such as `chat_template_kwargs`, `n`, and `min_p`.
 - [`user-rights-rag-system`](https://github.com/b0zhkov/user-rights-rag-system) — bilingual legal RAG. Point `LLM_API_BASE` at this gateway (`…/v1`) and keep the same Chat Completions client.
 
-Always calling a frontier API is simple and expensive. Always calling a local model is cheap until a hard prompt fails. This service is the drop-in hop in front of both backends:
-
-```text
-Client (sanitizer, RAG, curl, OpenAI SDK)
-        │  POST /v1/chat/completions
-        ▼
-┌───────────────────────────────────────────┐
-│  Gateway                                  │
-│  cache → ONNX router-service (or heuristic│
-│  fallback) → tau + circuit breaker        │
-│  local backend  ──fail──► frontier        │
-│  Prometheus metrics + diagnostic headers  │
-└───────────────────────────────────────────┘
-        │                         │
-        ▼                         ▼
- Local LLM (llama.cpp)     Frontier API
-```
+Always calling a frontier API is simple and expensive. Always calling a local model is cheap until a hard prompt fails. This service is the drop-in hop in front of both backends.
 
 Unknown request fields pass through unchanged so llama.cpp sampling parameters survive the hop. `UPSTREAM_TIMEOUT_SECONDS` defaults to 120 and can be raised to 900 for long sanitizer rewrites.
 
 ## Architecture
 
 ```mermaid
-flowchart LR
-  client[OpenAI-compatible client]
-  gw[FastAPI gateway]
-  cache[(Redis or in-memory cache)]
-  canary[CanaryShadowRouter]
-  v1[router-service v1]
-  v2[router-service v2]
-  heuristic[HeuristicRouter fallback]
-  tau[Pareto threshold tau]
-  cb[Local circuit breaker]
-  local[Local OpenAI-compatible backend]
-  frontier[Frontier OpenAI-compatible backend]
-  prom[Prometheus /metrics]
+flowchart TB
+  subgraph clients [Clients]
+    sanitizer[ai_sanitizator-main]
+    rag[user-rights-rag-system]
+    sdk[OpenAI SDK / curl]
+  end
 
-  client -->|POST /v1/chat/completions| gw
+  subgraph serving [Serving path]
+    gw[FastAPI gateway]
+    cache[(Redis or in-memory cache)]
+    canary[CanaryShadowRouter]
+    onnx[ONNX router-service]
+    heuristic[Heuristic fallback]
+    tau[Pareto threshold tau]
+    cb[Local circuit breaker]
+    local[Local LLM llama.cpp]
+    frontier[Frontier LLM]
+  end
+
+  subgraph observe [Observability and platform]
+    prom[Prometheus / Alertmanager]
+    grafana[Grafana]
+    k8s[Kubernetes Helm Terraform]
+  end
+
+  subgraph train [Training]
+    torch[PyTorch router + MLflow]
+    qlora[QLoRA 8 GB VRAM SFT then DPO]
+  end
+
+  sanitizer --> gw
+  rag --> gw
+  sdk --> gw
   gw --> cache
   cache -->|miss| canary
-  canary -->|score| v1
-  canary -.->|shadow or canary weight| v2
+  canary -->|score| onnx
   canary -->|timeout / open circuit| heuristic
   canary --> tau
   tau --> cb
-  cb -->|LOCAL| local
-  cb -->|FRONTIER or local failure| frontier
+  cb -->|local| local
+  cb -->|frontier or local failure| frontier
   local -->|error or timeout| frontier
   gw --> prom
-  v1 --> prom
+  onnx --> prom
+  prom --> grafana
+  k8s --- gw
+  k8s --- onnx
+  torch -->|ONNX export| onnx
+  qlora -->|local adapters / GGUF| local
 ```
 
-Decision records:
+## Decision records
 
-- [ADR-001](docs/adr/ADR-001-calibrated-tiered-routing.md) — calibrated routing and the Cost-Quality Pareto threshold `tau`
-- [ADR-002](docs/adr/ADR-002-onnx-serving-and-multistage-docker.md) — PyTorch training, ONNX serving, multi-stage non-root images
-- [ADR-003](docs/adr/ADR-003-kubernetes-jobs-vs-deployments.md) — training Jobs vs inference Deployments, probes, and HPA
-- [ADR-004](docs/adr/ADR-004-cost-sensitive-loss-and-temperature-scaling.md) — cost-sensitive loss, temperature scaling, and leakage-free splits
-- [ADR-005](docs/adr/ADR-005-onnx-router-microservice-and-canary-routing.md) — dedicated ONNX `router-service`, shadow/canary rollouts, heuristic fallback
-- [ADR-006](docs/adr/ADR-006-kubernetes-helm-terraform-and-kind-ci.md) — Helm overlays, probes, HPA/PDB, NetworkPolicy, Terraform, and `kind` CI
+| ADR | Decision |
+| --- | --- |
+| [ADR-001](docs/adr/ADR-001-calibrated-tiered-routing.md) | Calibrated routing and the Cost-Quality Pareto threshold `tau` |
+| [ADR-002](docs/adr/ADR-002-onnx-serving-and-multistage-docker.md) | PyTorch training, ONNX serving, multi-stage non-root images |
+| [ADR-003](docs/adr/ADR-003-kubernetes-jobs-vs-deployments.md) | Training Jobs vs inference Deployments, probes, and HPA |
+| [ADR-004](docs/adr/ADR-004-cost-sensitive-loss-and-temperature-scaling.md) | Cost-sensitive loss, temperature scaling, and leakage-free splits |
+| [ADR-005](docs/adr/ADR-005-onnx-router-microservice-and-canary-routing.md) | Dedicated ONNX `router-service`, shadow/canary rollouts, heuristic fallback |
+| [ADR-006](docs/adr/ADR-006-kubernetes-helm-terraform-and-kind-ci.md) | Helm overlays, probes, HPA/PDB, NetworkPolicy, Terraform, and `kind` CI |
+| [ADR-007](docs/adr/ADR-007-qlora-observability-load-testing.md) | 8 GB VRAM QLoRA, Prometheus/Grafana alerts, and k6/Locust load validation |
+
+## Offline benchmark (Phase 1/2 evaluation pipeline)
+
+Numbers below are the committed held-out report in [`eval/reports/router_baseline.md`](eval/reports/router_baseline.md), produced by `llm-router-eval` on the bilingual routing benchmark (60 held-out examples). They are offline quality/cost measurements, not live production traffic.
+
+Held-out AUROC **0.923**, temperature **1.2090**, ECE **0.0777**, Brier **0.1137**. The regression gate requires quality retention ≥ 95%.
+
+| Policy | tau | local_rate | cost_savings_pct | quality_retention_pct | AUROC | F1 |
+| --- | --- | --- | --- | --- | --- | --- |
+| learned_router | 0.55 | 0.467 | 19.90 | 95.33 | 0.923 | 0.828 |
+| always_frontier | n/a | 0.000 | 0.00 | 100.00 | n/a | n/a |
+| always_local | n/a | 1.000 | 86.09 | 76.66 | n/a | n/a |
+| heuristic_router | 0.65 | 0.900 | 71.45 | 80.97 | 0.643 | 0.714 |
+
+Pareto sweep of `tau` on the same split (learned router):
+
+| tau | local_rate | cost_savings_pct | quality_retention_pct | F1 |
+| --- | --- | --- | --- | --- |
+| 0.15 | 0.633 | 34.02 | 90.74 | 0.824 |
+| 0.25 | 0.567 | 24.95 | 93.57 | 0.875 |
+| 0.40 | 0.500 | 21.77 | 94.54 | 0.833 |
+| 0.55 | 0.467 | 19.90 | 95.33 | 0.828 |
+| 0.65 | 0.450 | 17.91 | 96.12 | 0.842 |
+| 0.80 | 0.300 | 8.55 | 98.10 | 0.708 |
+
+The operating point `tau=0.55` is the lowest threshold that still clears 95% quality retention on this report. Full curve: [`eval/reports/router_baseline.json`](eval/reports/router_baseline.json).
 
 ## Quickstart
 
 Python 3.11+ is required. Default `BACKEND_MODE=mock` needs no API keys. Leave `ROUTER_SERVICE_URL` empty to keep the Phase 0 heuristic in-process.
+
+### Local Python
 
 ```bash
 python3 -m venv .venv
@@ -108,7 +146,9 @@ curl -sD - http://127.0.0.1:8000/v1/chat/completions \
   -d '{"model":"local-llama","messages":[{"role":"user","content":"Say hello in one sentence."}],"temperature":0}'
 ```
 
-Compose stack (gateway + `router-service` + Redis + Prometheus). The router image bootstraps a tiny ONNX bundle at build time so `.onnx` weights stay out of git:
+### Docker Compose
+
+The router image bootstraps a tiny ONNX bundle at build time so `.onnx` weights stay out of git:
 
 ```bash
 docker compose up --build
@@ -117,6 +157,9 @@ docker compose up --build
 Optional profiles:
 
 ```bash
+# Prometheus + Alertmanager + Grafana (dashboard on :3000)
+docker compose --profile observability up --build
+
 # shadow/canary a second scorer on :8002
 ROUTER_CANARY_URL=http://router-service-v2:8001 ROUTER_CANARY_WEIGHT=0.1 ROUTER_SHADOW_ENABLED=true \
   docker compose --profile canary up --build
@@ -127,41 +170,19 @@ BACKEND_MODE=http docker compose --profile local-gpu up --build
 
 - Gateway: [http://127.0.0.1:8000](http://127.0.0.1:8000)
 - Router service: [http://127.0.0.1:8001](http://127.0.0.1:8001)
-- Prometheus: [http://127.0.0.1:9090](http://127.0.0.1:9090)
+- Prometheus (`observability` profile): [http://127.0.0.1:9090](http://127.0.0.1:9090)
+- Grafana (`observability` profile): [http://127.0.0.1:3000](http://127.0.0.1:3000)
 - Metrics: [http://127.0.0.1:8000/metrics](http://127.0.0.1:8000/metrics) and [http://127.0.0.1:8001/metrics](http://127.0.0.1:8001/metrics)
 
-Live checks:
+Grafana anonymous access is Viewer; local admin is `admin` / `admin`. Change that before any shared deployment.
+
+### Kubernetes (`kind` + Helm + Terraform)
+
+Practical commands are in [`docs/kubernetes-guide.md`](docs/kubernetes-guide.md).
 
 ```bash
-ruff check .
-ruff format --check .
-mypy src
-pytest --cov=llm_router
-docker build -f docker/gateway.Dockerfile -t llm-cost-reduction-router:local .
-docker build -f docker/router.Dockerfile -t llm-cost-reduction-router-scorer:local .
-```
-
-Phase 1 training (CPU tiny backbone for CI; install PyTorch from the CPU wheel index):
-
-```bash
-pip install torch --index-url https://download.pytorch.org/whl/cpu
-pip install -e ".[dev,train,serve]"
-llm-router-train --mode tiny --output-dir models/tiny-router
-llm-router-eval --artifacts models/tiny-router --report-dir eval/reports --gate
-```
-
-Production GPU training uses the `hf` extra and a supported backbone (`microsoft/deberta-v3-small`, `answerdotai/ModernBERT-base`, or `xlm-roberta-base`). The training image is `docker/training.Dockerfile` and stays separate from the gateway and router-service images (ADR-002, ADR-005). CI builds that image with `--build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu`. Local 8 GB VRAM training can override `--build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cu124`.
-
-## Kubernetes (Phase 3)
-
-Helm chart, `kind` smoke test, and Terraform live next to the Compose stack. Practical commands are in [`docs/kubernetes-guide.md`](docs/kubernetes-guide.md).
-
-```bash
-# lint / render
 helm lint charts/llm-cost-router
 helm template llm-cost-router charts/llm-cost-router --values charts/llm-cost-router/values-kind.yaml
-
-# one-command local cluster: build images, kind, Helm, live HTTP checks
 ./scripts/kind-smoke-test.sh
 ```
 
@@ -172,15 +193,67 @@ helm upgrade --install llm-cost-router charts/llm-cost-router \
 kubectl -n llm-router port-forward svc/llm-cost-router-gateway 8000:8000
 ```
 
-Terraform layout:
-
 ```text
 infra/terraform/modules/helm-release/     # namespace + helm_release
 infra/terraform/environments/local-kind/  # kind + values-kind.yaml
 infra/terraform/environments/aws-eks/     # VPC, EKS, CPU/GPU node groups
 ```
 
-CI runs `helm lint` / `helm template` / kubeconform, `terraform fmt` + `validate`, and a live `kind` smoke test in addition to the existing Python, Docker, training, and ONNX jobs.
+### Load testing
+
+```bash
+docker compose up --build -d
+./scripts/run-loadtest.sh
+# or: locust -f loadtests/locustfile.py --host http://127.0.0.1:8000
+```
+
+Against `kind`, port-forward the gateway and watch HPA in another terminal:
+
+```bash
+BASE_URL=http://127.0.0.1:8000 TARGET=kind ./scripts/run-loadtest.sh
+kubectl -n llm-router get hpa -w
+```
+
+`loadtests/k6_mixed_workload.js` posts mixed English and Bulgarian easy/hard prompts, checks `X-Router-Tier` and `X-Router-Variant`, and enforces p95 / error-rate thresholds.
+
+### QLoRA on 8 GB VRAM
+
+```bash
+pip install -e ".[dev]"
+llm-router-qlora --config configs/qlora_8gb.yaml --dry-run
+```
+
+Live SFT → DPO needs a CUDA GPU and the optional extra (kept out of `[train]` and `[serve]`):
+
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cu124
+pip install -e ".[qlora]"
+llm-router-qlora --config configs/qlora_8gb.yaml --stage sft --dataset data/sft_sample.jsonl
+llm-router-qlora --config configs/qlora_8gb.yaml --stage dpo --dataset data/dpo_sample.jsonl \
+  --output-dir models/qlora-dpo
+```
+
+See [`docs/qlora-8gb-vram-guide.md`](docs/qlora-8gb-vram-guide.md) for NF4 double quantization, paged AdamW, and OOM debugging.
+
+### Router training (Phase 1)
+
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install -e ".[dev,train,serve]"
+llm-router-train --mode tiny --output-dir models/tiny-router
+llm-router-eval --artifacts models/tiny-router --report-dir eval/reports --gate
+```
+
+Production GPU training uses the `hf` extra and a supported backbone (`microsoft/deberta-v3-small`, `answerdotai/ModernBERT-base`, or `xlm-roberta-base`). The training image is `docker/training.Dockerfile` and stays separate from the gateway and router-service images (ADR-002, ADR-005).
+
+Live checks:
+
+```bash
+ruff check .
+ruff format --check .
+mypy src
+pytest --cov=llm_router
+```
 
 ## HTTP surface
 
@@ -201,20 +274,22 @@ Successful completions include diagnostic headers: `X-Router-Tier`, `X-Router-Sc
 
 See [`examples/README.md`](examples/README.md) for the sanitizer and rights-RAG scripts.
 
-Sanitizer / llama.cpp:
+`ai_sanitizator-main`:
 
 ```bash
 LLM_BASE_URL=http://127.0.0.1:8000/v1
 LLM_TIMEOUT_SECONDS=900
 UPSTREAM_TIMEOUT_SECONDS=900
+python examples/ai_sanitizator_integration.py
 ```
 
-Rights RAG:
+`user-rights-rag-system`:
 
 ```bash
 LLM_API_BASE=http://127.0.0.1:8000/v1
 LLM_API_KEY=unused-in-mock-mode
 LLM_MODEL=local-llama
+python examples/user_rights_rag_integration.py
 ```
 
 ## Roadmap
@@ -225,7 +300,7 @@ LLM_MODEL=local-llama
 | **1 — Learned router** | Train in PyTorch, cost-sensitive loss, temperature scaling, ONNX export, MLflow, CI Pareto gate |
 | **2 — Serving hardening** | Dedicated ONNX `router-service`, canary/shadow routing, heuristic fallback, llama.cpp Compose profile |
 | **3 — Kubernetes** | Helm chart, training Job, probes, HPA/PDB, NetworkPolicy, Terraform (`kind` + EKS), live `kind` CI smoke test |
-| **4 — Evaluation** | Golden prompts from sanitizer + RAG, Pareto sweep of `tau`, published cost/quality report |
+| **4 — Observability and post-training** | Prometheus alerts, Grafana dashboard, k6/Locust load tests, 8 GB VRAM QLoRA SFT → DPO |
 
 ## License
 

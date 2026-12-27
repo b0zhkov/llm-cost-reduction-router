@@ -19,6 +19,7 @@ dependencies = [
     "pydantic-settings>=2.6",
     "prometheus-client>=0.21",
     "redis>=5.2",
+    "pyyaml>=6.0",
 ]
 
 [project.optional-dependencies]
@@ -31,6 +32,7 @@ dev = [
     "respx>=0.21",
     "httpx2>=2.0",
     "types-redis>=4.6",
+    "types-PyYAML>=6.0",
 ]
 # CPU training stack. Install PyTorch from the CPU wheel index in CI:
 #   pip install torch --index-url https://download.pytorch.org/whl/cpu
@@ -54,12 +56,24 @@ serve = [
     "numpy>=1.26",
     "onnxruntime>=1.19",
 ]
+# Optional 8 GB VRAM post-training. Kept out of [train] and [serve].
+qlora = [
+    "torch>=2.4",
+    "transformers>=4.46",
+    "datasets>=3.0",
+    "accelerate>=1.0",
+    "peft>=0.13",
+    "trl>=0.12",
+    "bitsandbytes>=0.44",
+    "pyyaml>=6.0",
+]
 
 [project.scripts]
 llm-router = "llm_router.gateway.app:run"
 llm-router-train = "llm_router.training.cli:train_main"
 llm-router-eval = "llm_router.training.cli:eval_main"
 llm-router-scorer = "llm_router.router_service.cli:main"
+llm-router-qlora = "llm_router.training.qlora:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/llm_router"]
@@ -108,6 +122,10 @@ known-first-party = ["llm_router"]
 "examples/user_rights_rag_integration.py" = ["RUF001"]
 "tests/test_examples.py" = ["RUF001"]
 "tests/test_router_service.py" = ["RUF001"]
+"loadtests/locustfile.py" = ["RUF001"]
+"loadtests/k6_mixed_workload.js" = ["RUF001"]
+"src/llm_router/training/qlora.py" = ["RUF001"]
+"tests/test_qlora.py" = ["RUF001"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -147,5 +165,13 @@ module = [
     "datasets.*",
     "accelerate",
     "accelerate.*",
+    "yaml",
+    "yaml.*",
+    "peft",
+    "peft.*",
+    "trl",
+    "trl.*",
+    "bitsandbytes",
+    "bitsandbytes.*",
 ]
 ignore_missing_imports = true

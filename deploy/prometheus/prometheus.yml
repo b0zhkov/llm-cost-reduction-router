@@ -2,13 +2,25 @@ global:
   scrape_interval: 15s
   evaluation_interval: 15s
 
+rule_files:
+  - alerts.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
 scrape_configs:
   - job_name: llm-router-gateway
     metrics_path: /metrics
     static_configs:
       - targets: ["gateway:8000"]
+        labels:
+          service: gateway
 
   - job_name: llm-router-scorer
     metrics_path: /metrics
     static_configs:
       - targets: ["router-service:8001"]
+        labels:
+          service: router-service

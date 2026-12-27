@@ -1,4 +1,4 @@
-.PHONY: install install-train install-serve lint format typecheck typecheck-train test test-train train eval check docker-build docker-train docker-router compose-up compose-down run helm-lint kind-smoke terraform-validate
+.PHONY: install install-train install-serve lint format typecheck typecheck-train test test-train train eval check docker-build docker-train docker-router compose-up compose-down compose-observability run helm-lint kind-smoke terraform-validate qlora-dry-run loadtest
 
 PYTHON ?= python3
 PIP ?= $(PYTHON) -m pip
@@ -55,6 +55,15 @@ compose-up:
 
 compose-down:
 	docker compose down
+
+compose-observability:
+	docker compose --profile observability up --build
+
+qlora-dry-run:
+	llm-router-qlora --config configs/qlora_8gb.yaml --dry-run
+
+loadtest:
+	./scripts/run-loadtest.sh
 
 run:
 	uvicorn llm_router.gateway.app:app --host 0.0.0.0 --port 8000 --reload
