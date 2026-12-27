@@ -22,6 +22,33 @@ The planner prints a JSON summary with `weights_gb`, `lora_adapters_gb`, `optimi
 
 fp16 LoRA of a 3.8B model already stores ~7.1 GiB of frozen weights. Full fine-tuning needs tens of GiB for gradients and AdamW moments. QLoRA keeps the frozen base near 1.8 GiB so activations and logits still fit.
 
+## One-command verified 8 GB run
+
+`--dry-run` only prints the analytical budget (about `3.44 GiB` SFT / `4.59 GiB` DPO on the default config). To record a **real** peak from your GPU:
+
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cu124
+pip install -e ".[qlora]"
+./scripts/run-qlora-8gb-verified.sh
+```
+
+The helper runs a short SFT job (`MAX_STEPS=8` by default) and writes
+`docs/qlora-8gb-run-report.md` plus a JSON sidecar. The report includes GPU
+model, driver/CUDA version, `torch.cuda.max_memory_allocated()`, an
+`nvidia-smi` memory sample, the step-by-step loss curve, tokens/sec, and
+elapsed time. Those files are produced only by a live CUDA run; this
+repository does not commit invented `nvidia-smi` numbers.
+
+Equivalent CLI:
+
+```bash
+llm-router-qlora --config configs/qlora_8gb.yaml --stage sft \
+  --dataset data/sft_sample.jsonl --max-steps 8 \
+  --record-report docs/qlora-8gb-run-report.md
+```
+
+`--record-report` is rejected on CPU-only machines and together with `--dry-run`.
+
 ## Live training
 
 ```bash

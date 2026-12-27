@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
@@ -76,6 +77,7 @@ class QLoRAConfig(BaseModel):
     output_dir: str = "models/qlora-sft"
     seed: int = 13
     bf16: bool = True
+    max_steps: int = Field(default=-1, ge=-1)
 
     @field_validator("target_modules")
     @classmethod
@@ -285,19 +287,34 @@ def build_training_plan(config: QLoRAConfig) -> dict[str, Any]:
     }
 
 
-def run_qlora_training(config: QLoRAConfig, *, dry_run: bool = False) -> dict[str, Any]:
+def run_qlora_training(
+    config: QLoRAConfig,
+    *,
+    dry_run: bool = False,
+    record_report: Path | None = None,
+) -> dict[str, Any]:
     """Validate and optionally launch SFT or DPO QLoRA training."""
 
     plan = build_training_plan(config)
     if dry_run:
+        if record_report is not None:
+            raise QLoRAError(
+                "--record-report requires a live CUDA run; --dry-run cannot write a GPU report"
+            )
         return plan
     _require_qlora_dependencies()
-    if config.stage == "sft":
-        _run_sft(config)
-    else:
-        _run_dpo(config)
+    if record_report is not None:
+        _prepare_cuda_recording()
+    started = time.perf_counter()
+    train_metrics = _run_sft(config) if config.stage == "sft" else _run_dpo(config)
+    elapsed = time.perf_counter() - started
     plan["dry_run"] = False
     plan["status"] = "completed"
+    plan["elapsed_seconds"] = elapsed
+    plan["train_metrics"] = train_metrics
+    if record_report is not None:
+        report_path = _write_verified_report(config, train_metrics, elapsed, record_report)
+        plan["record_report"] = str(report_path)
     return plan
 
 
@@ -315,6 +332,18 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--base-model", default=None)
     parser.add_argument("--model-params-billions", type=float, default=None)
     parser.add_argument("--vram-limit-gb", type=float, default=None)
+    parser.add_argument(
+        "--max-steps",
+        type=int,
+        default=None,
+        help="Optional short-run cap for a verified 8 GB recording",
+    )
+    parser.add_argument(
+        "--record-report",
+        type=Path,
+        default=None,
+        help="Write a measured CUDA/nvidia-smi Markdown report after live training",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -332,9 +361,11 @@ def main(argv: Sequence[str] | None = None) -> None:
             updates["model_params_billions"] = args.model_params_billions
         if args.vram_limit_gb is not None:
             updates["vram_limit_gb"] = args.vram_limit_gb
+        if args.max_steps is not None:
+            updates["max_steps"] = args.max_steps
         if updates:
             config = config.model_copy(update=updates)
-        plan = run_qlora_training(config, dry_run=args.dry_run)
+        plan = run_qlora_training(config, dry_run=args.dry_run, record_report=args.record_report)
     except (QLoRAError, QLoRADependencyError) as exc:
         print(str(exc), file=sys.stderr)
         raise SystemExit(2) from exc
@@ -478,7 +509,7 @@ def _sft_records(config: QLoRAConfig) -> list[dict[str, Any]]:
     return records
 
 
-def _run_sft(config: QLoRAConfig) -> None:
+def _run_sft(config: QLoRAConfig) -> dict[str, Any]:
     from datasets import Dataset
     from transformers import AutoModelForCausalLM, AutoTokenizer, TrainingArguments
     from trl import SFTTrainer
@@ -511,6 +542,7 @@ def _run_sft(config: QLoRAConfig) -> None:
         report_to=[],
         seed=config.seed,
         remove_unused_columns=False,
+        max_steps=config.max_steps,
     )
     trainer = SFTTrainer(
         model=model,
@@ -520,7 +552,7 @@ def _run_sft(config: QLoRAConfig) -> None:
         peft_config=_lora_config(config),
     )
     try:
-        trainer.train()
+        result = trainer.train()
         trainer.save_model(config.output_dir)
         tokenizer.save_pretrained(config.output_dir)
     except RuntimeError as exc:
@@ -531,9 +563,10 @@ def _run_sft(config: QLoRAConfig) -> None:
                 "See docs/qlora-8gb-vram-guide.md."
             ) from exc
         raise
+    return _trainer_metrics(trainer, result)
 
 
-def _run_dpo(config: QLoRAConfig) -> None:
+def _run_dpo(config: QLoRAConfig) -> dict[str, Any]:
     from datasets import Dataset
     from transformers import AutoModelForCausalLM, AutoTokenizer
     from trl import DPOConfig, DPOTrainer
@@ -571,6 +604,7 @@ def _run_dpo(config: QLoRAConfig) -> None:
         seed=config.seed,
         max_length=config.max_seq_len,
         remove_unused_columns=False,
+        max_steps=config.max_steps,
     )
     trainer = DPOTrainer(
         model=model,
@@ -580,7 +614,7 @@ def _run_dpo(config: QLoRAConfig) -> None:
         peft_config=_lora_config(config),
     )
     try:
-        trainer.train()
+        result = trainer.train()
         trainer.save_model(config.output_dir)
         tokenizer.save_pretrained(config.output_dir)
     except RuntimeError as exc:
@@ -590,6 +624,67 @@ def _run_dpo(config: QLoRAConfig) -> None:
                 "lower max_seq_len first. See docs/qlora-8gb-vram-guide.md."
             ) from exc
         raise
+    return _trainer_metrics(trainer, result)
+
+
+def _trainer_metrics(trainer: Any, result: Any) -> dict[str, Any]:
+    history = list(getattr(getattr(trainer, "state", None), "log_history", []) or [])
+    metrics = dict(getattr(result, "metrics", {}) or {})
+    tokens_per_second = metrics.get("train_tokens_per_second")
+    return {
+        "log_history": history,
+        "metrics": metrics,
+        "tokens_per_second": None if tokens_per_second is None else float(tokens_per_second),
+    }
+
+
+def _prepare_cuda_recording() -> None:
+    try:
+        import torch
+    except ImportError as exc:
+        raise QLoRAError("torch is required to record a QLoRA GPU report") from exc
+    if not torch.cuda.is_available():
+        raise QLoRAError(
+            "--record-report requires a real NVIDIA GPU with CUDA. "
+            "Use --dry-run on CPU-only machines."
+        )
+    torch.cuda.reset_peak_memory_stats()
+    torch.cuda.empty_cache()
+
+
+def _write_verified_report(
+    config: QLoRAConfig,
+    train_metrics: Mapping[str, Any],
+    elapsed_seconds: float,
+    path: Path,
+) -> Path:
+    from llm_router.training.qlora_report import (
+        QLoRARunReport,
+        collect_cuda_metrics,
+        loss_curve_from_log_history,
+        write_qlora_report,
+    )
+
+    cuda = collect_cuda_metrics()
+    history = train_metrics.get("log_history", [])
+    if not isinstance(history, list):
+        history = []
+    report = QLoRARunReport(
+        gpu_name=str(cuda["gpu_name"]),
+        driver_version=str(cuda["driver_version"]),
+        cuda_version=str(cuda["cuda_version"]),
+        peak_memory_allocated_bytes=int(cuda["peak_memory_allocated_bytes"]),
+        nvidia_smi_memory_used_mib=cuda.get("nvidia_smi_memory_used_mib"),
+        nvidia_smi_memory_total_mib=cuda.get("nvidia_smi_memory_total_mib"),
+        nvidia_smi_raw=str(cuda.get("nvidia_smi_raw", "")),
+        loss_curve=loss_curve_from_log_history(history),
+        tokens_per_second=train_metrics.get("tokens_per_second"),
+        elapsed_seconds=elapsed_seconds,
+        stage=config.stage,
+        base_model=config.base_model,
+        output_dir=config.output_dir,
+    )
+    return write_qlora_report(report, path)
 
 
 if __name__ == "__main__":
