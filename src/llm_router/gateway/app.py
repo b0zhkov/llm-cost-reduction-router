@@ -22,7 +22,7 @@ from llm_router.cache.store import (
     request_is_cacheable,
 )
 from llm_router.config import BackendMode, Settings, get_settings
-from llm_router.cost import estimate_savings_usd, usage_from_response
+from llm_router.cost import estimate_savings_usd, estimate_tier_cost, usage_from_response
 from llm_router.observability.metrics import Metrics
 from llm_router.routing.base import RouterProtocol
 from llm_router.routing.canary import CanaryShadowRouter
@@ -319,6 +319,7 @@ def create_app(
                 detail="streaming is not supported in Phase 0; omit stream or set stream=false",
             )
 
+        started = time.perf_counter()
         cacheable = request_is_cacheable(payload, runtime.settings)
         cache_status = CACHE_BYPASS
         cache_key = cache_key_for_request(payload) if cacheable else ""
@@ -329,6 +330,7 @@ def create_app(
                 envelope = json.loads(cached)
                 runtime.metrics.record_cache(hit=True)
                 runtime.metrics.record_request(Tier(envelope["tier"]), "cache_hit")
+                runtime.metrics.observe_request(time.perf_counter() - started)
                 confidence = float(envelope["confidence"])
                 headers = _headers(
                     tier=Tier(envelope["tier"]),
@@ -356,15 +358,19 @@ def create_app(
                 runtime, payload, proposed
             )
         except HTTPException:
+            runtime.metrics.observe_request(time.perf_counter() - started)
             raise
         except BackendError as exc:
             runtime.metrics.record_request(proposed, "error")
+            runtime.metrics.observe_request(time.perf_counter() - started)
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
         usage = usage_from_response(payload, response)
         savings = estimate_savings_usd(usage, served_tier, runtime.settings)
         runtime.metrics.add_savings(savings)
+        runtime.metrics.add_cost(estimate_tier_cost(usage, served_tier, runtime.settings))
         runtime.metrics.record_request(served_tier, "success")
+        runtime.metrics.observe_request(time.perf_counter() - started)
         header_fallback = fallback or decision.fallback
         score = _decision_score(decision)
 

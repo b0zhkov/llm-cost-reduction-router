@@ -36,6 +36,28 @@ class Metrics:
             labelnames=("tier",),
             registry=self.registry,
         )
+        self.request_latency = Histogram(
+            "llm_router_request_latency_seconds",
+            "End-to-end gateway Chat Completions latency in seconds.",
+            buckets=(
+                0.01,
+                0.025,
+                0.05,
+                0.1,
+                0.25,
+                0.5,
+                1.0,
+                2.5,
+                5.0,
+                10.0,
+                30.0,
+                60.0,
+                120.0,
+                300.0,
+                900.0,
+            ),
+            registry=self.registry,
+        )
         self.cache_hits = Counter(
             "llm_router_cache_hits_total",
             "Completion cache hits.",
@@ -54,6 +76,11 @@ class Metrics:
         self.estimated_savings = Counter(
             "llm_router_estimated_savings_usd_total",
             "Estimated USD saved versus an always-frontier baseline.",
+            registry=self.registry,
+        )
+        self.estimated_cost = Counter(
+            "llm_router_estimated_cost_usd_total",
+            "Estimated USD spent on the served tier.",
             registry=self.registry,
         )
         self.canary_requests = Counter(
@@ -93,6 +120,9 @@ class Metrics:
     def observe_upstream(self, tier: Tier, latency_seconds: float) -> None:
         self.upstream_latency.labels(tier=tier.value).observe(max(latency_seconds, 0.0))
 
+    def observe_request(self, latency_seconds: float) -> None:
+        self.request_latency.observe(max(latency_seconds, 0.0))
+
     def record_request(self, tier: Tier, outcome: str) -> None:
         self.requests.labels(tier=tier.value, outcome=outcome).inc()
 
@@ -108,6 +138,10 @@ class Metrics:
     def add_savings(self, usd: float) -> None:
         if usd > 0:
             self.estimated_savings.inc(usd)
+
+    def add_cost(self, usd: float) -> None:
+        if usd > 0:
+            self.estimated_cost.inc(usd)
 
     def record_canary(self, variant: str) -> None:
         self.canary_requests.labels(variant=variant).inc()
