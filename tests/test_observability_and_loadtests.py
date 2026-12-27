@@ -155,3 +155,6 @@ def test_loadtest_scripts_exist_and_locustfile_parses() -> None:
     runner = REPO_ROOT / "scripts" / "run-loadtest.sh"
     assert runner.is_file()
     assert runner.stat().st_mode & 0o111
+    capture = REPO_ROOT / "scripts" / "capture-observability-screenshots.sh"
+    assert capture.is_file()
+    assert capture.stat().st_mode & 0o111
