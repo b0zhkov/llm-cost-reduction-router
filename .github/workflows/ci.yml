@@ -35,6 +35,9 @@ jobs:
       - name: Pytest
         run: pytest --cov=llm_router --cov-report=term-missing
 
+      - name: Live-eval dry-run
+        run: llm-router-live-eval --dry-run --limit 4
+
   docker-build:
     runs-on: ubuntu-latest
     strategy:
