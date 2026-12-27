@@ -30,7 +30,7 @@ jobs:
         run: ruff format --check .
 
       - name: Mypy
-        run: mypy src
+        run: mypy src --exclude src/llm_router/training
 
       - name: Pytest
         run: pytest --cov=llm_router --cov-report=term-missing
@@ -43,3 +43,33 @@ jobs:
 
       - name: Build gateway image
         run: docker build -f docker/gateway.Dockerfile -t llm-cost-reduction-router:ci .
+
+  train-calibrate-onnx-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install CPU PyTorch and training extras
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[dev,train]"
+
+      - name: Mypy training modules
+        run: mypy src
+
+      - name: Training pipeline tests
+        run: pytest tests/test_training_pipeline.py --cov=llm_router.training --cov-config=.coveragerc-train --cov-report=term-missing
+
+      - name: Train, calibrate, and export ONNX
+        run: llm-router-train --mode tiny --output-dir models/tiny-router --epochs 12 --seed 13
+
+      - name: Pareto evaluation and regression gate
+        run: llm-router-eval --artifacts models/tiny-router --report-dir eval/reports --gate --min-quality-retention 0.95

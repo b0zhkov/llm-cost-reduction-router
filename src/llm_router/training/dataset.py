@@ -213,12 +213,16 @@ def _parse_example(payload: Mapping[str, object], *, line_number: int) -> Routin
     if language not in ("en", "bg"):
         raise ValueError(f"line {line_number} has invalid language {language!r}")
 
-    local_sufficient = int(payload["local_sufficient"])  # type: ignore[arg-type]
+    local_sufficient = _as_int(
+        payload["local_sufficient"], field="local_sufficient", line=line_number
+    )
     if local_sufficient not in (0, 1):
         raise ValueError(f"line {line_number} local_sufficient must be 0 or 1")
 
-    local_quality = float(payload["local_quality"])  # type: ignore[arg-type]
-    frontier_quality = float(payload["frontier_quality"])  # type: ignore[arg-type]
+    local_quality = _as_float(payload["local_quality"], field="local_quality", line=line_number)
+    frontier_quality = _as_float(
+        payload["frontier_quality"], field="frontier_quality", line=line_number
+    )
     if not 0.0 <= local_quality <= 1.0 or not 0.0 <= frontier_quality <= 1.0:
         raise ValueError(f"line {line_number} quality scores must be in [0, 1]")
 
@@ -235,9 +239,23 @@ def _parse_example(payload: Mapping[str, object], *, line_number: int) -> Routin
         local_quality=local_quality,
         frontier_quality=frontier_quality,
         local_sufficient=local_sufficient,
-        prompt_tokens=int(payload["prompt_tokens"]),  # type: ignore[arg-type]
-        completion_tokens=int(payload["completion_tokens"]),  # type: ignore[arg-type]
+        prompt_tokens=_as_int(payload["prompt_tokens"], field="prompt_tokens", line=line_number),
+        completion_tokens=_as_int(
+            payload["completion_tokens"], field="completion_tokens", line=line_number
+        ),
     )
+
+
+def _as_int(value: object, *, field: str, line: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int | float | str):
+        raise ValueError(f"line {line} field {field} must be an integer")
+    return int(value)
+
+
+def _as_float(value: object, *, field: str, line: int) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float | str):
+        raise ValueError(f"line {line} field {field} must be a float")
+    return float(value)
 
 
 def _stratum_key(members: Sequence[RoutingExample]) -> tuple[str, str, int]:

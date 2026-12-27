@@ -922,7 +922,11 @@ def build_benchmark_records() -> list[RoutingExample]:
     ):
         difficulty = "easy" if local_sufficient == 1 else "hard"
         group_id = f"{domain}-bilingual-{difficulty}-{group_index:02d}"
-        for language, prompt in (("en", prompt_en), ("bg", prompt_bg)):
+        bilingual_variants: tuple[tuple[Language, str], ...] = (
+            ("en", prompt_en),
+            ("bg", prompt_bg),
+        )
+        for language, prompt in bilingual_variants:
             serial += 1
             local_quality, frontier_quality = _qualities(local_sufficient, serial)
             records.append(
@@ -930,7 +934,7 @@ def build_benchmark_records() -> list[RoutingExample]:
                     id=f"ex-{serial:04d}",
                     group_id=group_id,
                     domain=domain,
-                    language=language,  # type: ignore[arg-type]
+                    language=language,
                     prompt=prompt,
                     local_quality=local_quality,
                     frontier_quality=frontier_quality,

@@ -107,6 +107,17 @@ pytest --cov=llm_router
 docker build -f docker/gateway.Dockerfile -t llm-cost-reduction-router:local .
 ```
 
+Phase 1 training (CPU tiny backbone for CI; install PyTorch from the CPU wheel index):
+
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install -e ".[dev,train]"
+llm-router-train --mode tiny --output-dir models/tiny-router
+llm-router-eval --artifacts models/tiny-router --report-dir eval/reports --gate
+```
+
+Production GPU training uses the `hf` extra and a supported backbone (`microsoft/deberta-v3-small`, `answerdotai/ModernBERT-base`, or `xlm-roberta-base`). The training image is `docker/training.Dockerfile` and stays separate from the gateway image (ADR-002).
+
 ## HTTP surface
 
 | Method | Path | Role |

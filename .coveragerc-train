@@ -1,0 +1,9 @@
+[run]
+source = llm_router.training
+branch = True
+omit =
+    */training/build_benchmark.py
+
+[report]
+fail_under = 80
+show_missing = True
