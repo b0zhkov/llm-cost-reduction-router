@@ -25,8 +25,11 @@ from llm_router.config import BackendMode, Settings, get_settings
 from llm_router.cost import estimate_savings_usd, usage_from_response
 from llm_router.observability.metrics import Metrics
 from llm_router.routing.base import RouterProtocol
+from llm_router.routing.canary import CanaryShadowRouter
 from llm_router.routing.circuit_breaker import CircuitBreaker
 from llm_router.routing.heuristic import HeuristicRouter
+from llm_router.routing.http_onnx import HttpOnnxRouter
+from llm_router.routing.scoring import close_router, score_messages
 from llm_router.schemas import (
     ChatCompletionRequest,
     ChatCompletionResponse,
@@ -112,14 +115,72 @@ def _headers(
     cache_status: str,
     fallback: bool,
     savings_usd: float,
+    score: float,
+    variant: str,
 ) -> dict[str, str]:
     return {
         "X-Router-Tier": tier.value,
         "X-Router-Confidence": f"{confidence:.6f}",
+        "X-Router-Score": f"{score:.6f}",
+        "X-Router-Variant": variant,
         "X-Router-Cache": cache_status,
         "X-Router-Fallback": "true" if fallback else "false",
         "X-Router-Estimated-Savings-USD": f"{savings_usd:.8f}",
     }
+
+
+def _decision_score(decision: RoutingDecision) -> float:
+    if decision.p_escalate is not None:
+        return decision.p_escalate
+    return 1.0 - decision.calibrated_prob
+
+
+def _build_router(settings: Settings, metrics: Metrics) -> RouterProtocol:
+    heuristic = HeuristicRouter(
+        threshold=settings.router_threshold,
+        router_version=settings.router_version,
+    )
+    if not settings.router_service_url:
+        return heuristic
+    timeout_ms = settings.router_timeout_ms
+    primary = HttpOnnxRouter(
+        base_url=settings.router_service_url,
+        timeout_ms=timeout_ms,
+        threshold=settings.router_threshold,
+        fallback=heuristic,
+        circuit_breaker=CircuitBreaker(
+            failure_threshold=settings.circuit_breaker_failure_threshold,
+            recovery_timeout_seconds=settings.circuit_breaker_recovery_timeout_seconds,
+            half_open_success_threshold=settings.circuit_breaker_half_open_success_threshold,
+        ),
+        metrics=metrics,
+        variant="v1",
+    )
+    candidate: HttpOnnxRouter | None = None
+    if settings.router_canary_url:
+        candidate = HttpOnnxRouter(
+            base_url=settings.router_canary_url,
+            timeout_ms=timeout_ms,
+            threshold=settings.router_threshold,
+            fallback=heuristic,
+            circuit_breaker=CircuitBreaker(
+                failure_threshold=settings.circuit_breaker_failure_threshold,
+                recovery_timeout_seconds=settings.circuit_breaker_recovery_timeout_seconds,
+                half_open_success_threshold=settings.circuit_breaker_half_open_success_threshold,
+            ),
+            metrics=metrics,
+            variant="v2",
+        )
+    if candidate is None and not settings.router_shadow_enabled:
+        return primary
+    return CanaryShadowRouter(
+        primary=primary,
+        candidate=candidate,
+        canary_weight=settings.router_canary_weight,
+        shadow_enabled=settings.router_shadow_enabled,
+        use_hash=settings.router_canary_hash,
+        metrics=metrics,
+    )
 
 
 def _apply_threshold(decision: RoutingDecision, tau: float) -> Tier:
@@ -188,13 +249,10 @@ def create_app(
             built_local, built_frontier = _build_backends(resolved)
             resolved_local = resolved_local or built_local
             resolved_frontier = resolved_frontier or built_frontier
+        runtime_metrics = metrics or Metrics()
         runtime = GatewayRuntime(
             settings=resolved,
-            router=router
-            or HeuristicRouter(
-                threshold=resolved.router_threshold,
-                router_version=resolved.router_version,
-            ),
+            router=router or _build_router(resolved, runtime_metrics),
             cache=cache or await build_cache_store(resolved),
             local_backend=resolved_local,
             frontier_backend=resolved_frontier,
@@ -204,7 +262,7 @@ def create_app(
                 recovery_timeout_seconds=resolved.circuit_breaker_recovery_timeout_seconds,
                 half_open_success_threshold=resolved.circuit_breaker_half_open_success_threshold,
             ),
-            metrics=metrics or Metrics(),
+            metrics=runtime_metrics,
         )
         runtime.ready = True
         runtime.metrics.set_circuit_state(runtime.circuit_breaker.state)
@@ -214,6 +272,7 @@ def create_app(
         finally:
             runtime.ready = False
             await runtime.cache.close()
+            await close_router(runtime.router)
             await runtime.local_backend.aclose()
             await runtime.frontier_backend.aclose()
 
@@ -270,18 +329,25 @@ def create_app(
                 envelope = json.loads(cached)
                 runtime.metrics.record_cache(hit=True)
                 runtime.metrics.record_request(Tier(envelope["tier"]), "cache_hit")
+                confidence = float(envelope["confidence"])
                 headers = _headers(
                     tier=Tier(envelope["tier"]),
-                    confidence=float(envelope["confidence"]),
+                    confidence=confidence,
                     cache_status=CACHE_HIT,
                     fallback=bool(envelope["fallback"]),
                     savings_usd=float(envelope["savings_usd"]),
+                    score=float(envelope.get("score", 1.0 - confidence)),
+                    variant=str(envelope.get("variant", "heuristic")),
                 )
                 return JSONResponse(content=envelope["response"], headers=headers)
             runtime.metrics.record_cache(hit=False)
             cache_status = CACHE_MISS
 
-        decision = runtime.router.score(payload.messages)
+        decision = await score_messages(
+            runtime.router,
+            payload.messages,
+            request_id=payload.user,
+        )
         runtime.metrics.observe_decision(decision.latency_ms)
         proposed = _apply_threshold(decision, runtime.settings.router_threshold)
 
@@ -299,6 +365,8 @@ def create_app(
         savings = estimate_savings_usd(usage, served_tier, runtime.settings)
         runtime.metrics.add_savings(savings)
         runtime.metrics.record_request(served_tier, "success")
+        header_fallback = fallback or decision.fallback
+        score = _decision_score(decision)
 
         body: dict[str, Any] = response.model_dump(mode="json")
         if cacheable:
@@ -306,8 +374,10 @@ def create_app(
                 "response": body,
                 "tier": served_tier.value,
                 "confidence": decision.calibrated_prob,
-                "fallback": fallback,
+                "fallback": header_fallback,
                 "savings_usd": savings,
+                "score": score,
+                "variant": decision.variant,
             }
             await runtime.cache.set(
                 cache_key,
@@ -319,14 +389,16 @@ def create_app(
             tier=served_tier,
             confidence=decision.calibrated_prob,
             cache_status=cache_status,
-            fallback=fallback,
+            fallback=header_fallback,
             savings_usd=savings,
+            score=score,
+            variant=decision.variant,
         )
         return JSONResponse(content=body, headers=headers)
 
     @app.get("/", response_class=PlainTextResponse)
     async def root() -> str:
-        return "llm-cost-reduction-router Phase 0 gateway"
+        return "llm-cost-reduction-router Phase 2 gateway"
 
     return app
 
