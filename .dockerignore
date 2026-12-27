@@ -24,3 +24,10 @@ models
 *.gguf
 mlruns
 examples
+charts
+infra
+deploy
+scripts
+**/.terraform
+*.tfstate
+*.tfstate.*

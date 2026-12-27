@@ -48,3 +48,19 @@ models/
 *.gguf
 mlruns/
 mlartifacts/
+
+# Terraform
+**/.terraform/
+**/.terraform.tfstate.lock.info
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+!**/terraform.tfvars.example
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json

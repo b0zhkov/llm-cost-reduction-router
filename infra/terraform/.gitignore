@@ -1,0 +1,19 @@
+# Local Terraform working directories and state. Never commit these.
+**/.terraform/
+**/.terraform.tfstate.lock.info
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+
+# Real variable files may contain account IDs or secrets.
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+!terraform.tfvars.example
