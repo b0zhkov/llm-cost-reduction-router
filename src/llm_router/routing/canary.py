@@ -74,8 +74,11 @@ class CanaryShadowRouter:
         variant = self._choose_variant(identity)
         router = self._router_for(variant)
         decision = router.score(messages)
+        if not isinstance(decision, RoutingDecision):
+            raise TypeError("router.score must return a RoutingDecision")
         self._record_canary(variant)
-        return decision.model_copy(update={"variant": decision.variant or variant})
+        updated = decision.model_copy(update={"variant": decision.variant or variant})
+        return updated
 
     async def ascore(
         self,
@@ -94,7 +97,8 @@ class CanaryShadowRouter:
             task = asyncio.create_task(self._shadow_compare(messages, decision, kwargs))
             self._shadow_tasks.add(task)
             task.add_done_callback(self._shadow_tasks.discard)
-        return decision.model_copy(update={"variant": decision.variant or variant})
+        updated = decision.model_copy(update={"variant": decision.variant or variant})
+        return updated
 
     async def aclose(self) -> None:
         pending = list(self._shadow_tasks)

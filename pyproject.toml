@@ -105,6 +105,9 @@ known-first-party = ["llm_router"]
 [tool.ruff.lint.per-file-ignores]
 # Bulgarian benchmark prompts intentionally use Cyrillic lookalikes of Latin letters.
 "src/llm_router/training/build_benchmark.py" = ["E501", "RUF001"]
+"examples/user_rights_rag_integration.py" = ["RUF001"]
+"tests/test_examples.py" = ["RUF001"]
+"tests/test_router_service.py" = ["RUF001"]
 
 [tool.ruff.format]
 quote-style = "double"
