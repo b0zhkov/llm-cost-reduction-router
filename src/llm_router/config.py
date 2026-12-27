@@ -42,6 +42,12 @@ class Settings(BaseSettings):
     upstream_timeout_seconds: float = Field(default=120.0, ge=1.0, le=900.0)
     router_threshold: float = Field(default=0.65, ge=0.0, le=1.0)
     router_version: str = "heuristic-v0"
+    router_service_url: str | None = None
+    router_timeout_ms: int = Field(default=150, ge=10, le=10_000)
+    router_canary_url: str | None = None
+    router_canary_weight: float = Field(default=0.0, ge=0.0, le=1.0)
+    router_shadow_enabled: bool = False
+    router_canary_hash: bool = True
 
     redis_url: str | None = None
     cache_enabled: bool = True
@@ -60,9 +66,9 @@ class Settings(BaseSettings):
     mock_local_latency_ms: float = Field(default=8.0, ge=0.0)
     mock_frontier_latency_ms: float = Field(default=20.0, ge=0.0)
 
-    @field_validator("redis_url", mode="before")
+    @field_validator("redis_url", "router_service_url", "router_canary_url", mode="before")
     @classmethod
-    def empty_redis_url_is_none(cls, value: object) -> object:
+    def empty_optional_str_is_none(cls, value: object) -> object:
         if value == "":
             return None
         return value

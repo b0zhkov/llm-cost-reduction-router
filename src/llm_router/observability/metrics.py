@@ -56,6 +56,35 @@ class Metrics:
             "Estimated USD saved versus an always-frontier baseline.",
             registry=self.registry,
         )
+        self.canary_requests = Counter(
+            "router_canary_requests_total",
+            "Canary routing decisions by model variant.",
+            labelnames=("variant",),
+            registry=self.registry,
+        )
+        self.shadow_comparisons = Counter(
+            "router_shadow_comparisons_total",
+            "Shadow v1-vs-v2 comparisons by outcome.",
+            labelnames=("outcome",),
+            registry=self.registry,
+        )
+        self.shadow_score_delta = Histogram(
+            "router_shadow_score_delta",
+            "Absolute calibrated score delta between primary and shadow routers.",
+            buckets=(0.01, 0.025, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0),
+            registry=self.registry,
+        )
+        self.router_service_fallback = Counter(
+            "router_service_fallback_total",
+            "Gateway fallbacks from router-service to the heuristic router.",
+            labelnames=("reason",),
+            registry=self.registry,
+        )
+        self.router_service_latency = Histogram(
+            "router_service_latency_seconds",
+            "Gateway-observed router-service scoring latency in seconds.",
+            registry=self.registry,
+        )
         self.circuit_state.set(_STATE_VALUE[CircuitState.CLOSED])
 
     def observe_decision(self, latency_ms: float) -> None:
@@ -79,6 +108,20 @@ class Metrics:
     def add_savings(self, usd: float) -> None:
         if usd > 0:
             self.estimated_savings.inc(usd)
+
+    def record_canary(self, variant: str) -> None:
+        self.canary_requests.labels(variant=variant).inc()
+
+    def record_shadow(self, *, outcome: str, score_delta: float | None) -> None:
+        self.shadow_comparisons.labels(outcome=outcome).inc()
+        if score_delta is not None:
+            self.shadow_score_delta.observe(max(score_delta, 0.0))
+
+    def record_router_fallback(self, reason: str) -> None:
+        self.router_service_fallback.labels(reason=reason).inc()
+
+    def observe_router_service_latency(self, latency_ms: float) -> None:
+        self.router_service_latency.observe(max(latency_ms, 0.0) / 1000.0)
 
     def render(self) -> bytes:
         return generate_latest(self.registry)
