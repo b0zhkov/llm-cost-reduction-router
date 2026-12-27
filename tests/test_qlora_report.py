@@ -10,6 +10,7 @@ import pytest
 from llm_router.training.qlora import QLoRAError, load_qlora_config, main, run_qlora_training
 from llm_router.training.qlora_report import (
     QLoRARunReport,
+    collect_cuda_metrics,
     loss_curve_from_log_history,
     render_qlora_report,
     write_qlora_report,
@@ -74,3 +75,57 @@ def test_cli_dry_run_still_works_without_gpu(capsys: pytest.CaptureFixture[str])
     main(["--config", str(CONFIG_PATH), "--dry-run", "--dataset", str(SFT_PATH)])
     payload = json.loads(capsys.readouterr().out)
     assert payload["dry_run"] is True
+
+
+def test_render_report_handles_missing_optional_metrics() -> None:
+    report = QLoRARunReport(
+        gpu_name="MockGPU-Test-Only",
+        driver_version="000.00",
+        cuda_version="12.4",
+        peak_memory_allocated_bytes=1024,
+        nvidia_smi_memory_used_mib=None,
+        nvidia_smi_memory_total_mib=None,
+        nvidia_smi_raw="",
+        loss_curve=[],
+        tokens_per_second=None,
+        elapsed_seconds=1.0,
+    )
+    markdown = render_qlora_report(report)
+    assert "Tokens/sec" not in markdown
+    assert "nvidia-smi` memory" not in markdown
+    assert "| n/a | n/a |" in markdown
+    assert "## nvidia-smi sample" not in markdown
+
+
+def test_render_report_marks_unknown_total_memory() -> None:
+    report = _mock_report()
+    report.nvidia_smi_memory_total_mib = None
+    markdown = render_qlora_report(report)
+    assert "4096 / n/a MiB" in markdown
+
+
+def test_loss_curve_skips_non_numeric_loss() -> None:
+    curve = loss_curve_from_log_history(
+        [
+            {"step": 1, "loss": "bad"},
+            {"step": 2, "loss": 0.9},
+        ]
+    )
+    assert curve == [{"step": 2.0, "loss": 0.9}]
+
+
+def test_collect_cuda_metrics_requires_cuda() -> None:
+    torch = pytest.importorskip("torch")
+    if torch.cuda.is_available():
+        pytest.skip("this assertion is for CPU-only CI runners")
+    with pytest.raises(RuntimeError, match="CUDA is not available"):
+        collect_cuda_metrics()
+
+
+def test_sample_nvidia_smi_handles_missing_binary(monkeypatch: pytest.MonkeyPatch) -> None:
+    import shutil
+
+    from llm_router.training.qlora_report import _sample_nvidia_smi
+
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    assert _sample_nvidia_smi() == {"raw": "nvidia-smi not found on PATH"}
