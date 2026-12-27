@@ -5,7 +5,7 @@
 
 An OpenAI-compatible gateway that routes Chat Completions across a cheap **local** tier and a stronger **frontier** tier. The goal is lower spend at a controlled quality point, not a silent quality drop and not an always-frontier bill.
 
-Phase 0 ships the production-shaped foundation: typed FastAPI gateway, heuristic router behind a stable protocol, circuit breaker, cache, Prometheus metrics, multi-stage non-root Docker, and CI. Phase 1 trains a calibrated router in PyTorch (tiny CPU backbone for CI, DeBERTa/ModernBERT/XLM-R for GPU), fits temperature scaling, exports ONNX, and gates Pareto regressions. **Phase 2** serves that ONNX artifact from a dedicated `router-service` microservice and adds shadow/canary rollouts on the gateway request path.
+Phase 0 ships the production-shaped foundation: typed FastAPI gateway, heuristic router behind a stable protocol, circuit breaker, cache, Prometheus metrics, multi-stage non-root Docker, and CI. Phase 1 trains a calibrated router in PyTorch (tiny CPU backbone for CI, DeBERTa/ModernBERT/XLM-R for GPU), fits temperature scaling, exports ONNX, and gates Pareto regressions. Phase 2 serves that ONNX artifact from a dedicated `router-service` microservice and adds shadow/canary rollouts on the gateway request path. **Phase 3** packages the stack as a Helm chart, provisions clusters with Terraform, and proves the release on a live `kind` cluster in CI.
 
 ## Problem
 
@@ -73,6 +73,7 @@ Decision records:
 - [ADR-003](docs/adr/ADR-003-kubernetes-jobs-vs-deployments.md) — training Jobs vs inference Deployments, probes, and HPA
 - [ADR-004](docs/adr/ADR-004-cost-sensitive-loss-and-temperature-scaling.md) — cost-sensitive loss, temperature scaling, and leakage-free splits
 - [ADR-005](docs/adr/ADR-005-onnx-router-microservice-and-canary-routing.md) — dedicated ONNX `router-service`, shadow/canary rollouts, heuristic fallback
+- [ADR-006](docs/adr/ADR-006-kubernetes-helm-terraform-and-kind-ci.md) — Helm overlays, probes, HPA/PDB, NetworkPolicy, Terraform, and `kind` CI
 
 ## Quickstart
 
@@ -149,7 +150,37 @@ llm-router-train --mode tiny --output-dir models/tiny-router
 llm-router-eval --artifacts models/tiny-router --report-dir eval/reports --gate
 ```
 
-Production GPU training uses the `hf` extra and a supported backbone (`microsoft/deberta-v3-small`, `answerdotai/ModernBERT-base`, or `xlm-roberta-base`). The training image is `docker/training.Dockerfile` and stays separate from the gateway and router-service images (ADR-002, ADR-005).
+Production GPU training uses the `hf` extra and a supported backbone (`microsoft/deberta-v3-small`, `answerdotai/ModernBERT-base`, or `xlm-roberta-base`). The training image is `docker/training.Dockerfile` and stays separate from the gateway and router-service images (ADR-002, ADR-005). CI builds that image with `--build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu`. Local 8 GB VRAM training can override `--build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cu124`.
+
+## Kubernetes (Phase 3)
+
+Helm chart, `kind` smoke test, and Terraform live next to the Compose stack. Practical commands are in [`docs/kubernetes-guide.md`](docs/kubernetes-guide.md).
+
+```bash
+# lint / render
+helm lint charts/llm-cost-router
+helm template llm-cost-router charts/llm-cost-router --values charts/llm-cost-router/values-kind.yaml
+
+# one-command local cluster: build images, kind, Helm, live HTTP checks
+./scripts/kind-smoke-test.sh
+```
+
+```bash
+helm upgrade --install llm-cost-router charts/llm-cost-router \
+  --namespace llm-router --create-namespace \
+  --values charts/llm-cost-router/values-kind.yaml
+kubectl -n llm-router port-forward svc/llm-cost-router-gateway 8000:8000
+```
+
+Terraform layout:
+
+```text
+infra/terraform/modules/helm-release/     # namespace + helm_release
+infra/terraform/environments/local-kind/  # kind + values-kind.yaml
+infra/terraform/environments/aws-eks/     # VPC, EKS, CPU/GPU node groups
+```
+
+CI runs `helm lint` / `helm template` / kubeconform, `terraform fmt` + `validate`, and a live `kind` smoke test in addition to the existing Python, Docker, training, and ONNX jobs.
 
 ## HTTP surface
 
@@ -193,7 +224,7 @@ LLM_MODEL=local-llama
 | **0 — Foundation** | OpenAI-compatible gateway, heuristic router, circuit breaker, cache, metrics, Docker, CI |
 | **1 — Learned router** | Train in PyTorch, cost-sensitive loss, temperature scaling, ONNX export, MLflow, CI Pareto gate |
 | **2 — Serving hardening** | Dedicated ONNX `router-service`, canary/shadow routing, heuristic fallback, llama.cpp Compose profile |
-| **3 — Kubernetes** | Training Jobs, gateway + router Deployments, readiness probes, HPA, ServiceMonitor |
+| **3 — Kubernetes** | Helm chart, training Job, probes, HPA/PDB, NetworkPolicy, Terraform (`kind` + EKS), live `kind` CI smoke test |
 | **4 — Evaluation** | Golden prompts from sanitizer + RAG, Pareto sweep of `tau`, published cost/quality report |
 
 ## License

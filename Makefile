@@ -1,4 +1,4 @@
-.PHONY: install install-train install-serve lint format typecheck typecheck-train test test-train train eval check docker-build docker-train docker-router compose-up compose-down run
+.PHONY: install install-train install-serve lint format typecheck typecheck-train test test-train train eval check docker-build docker-train docker-router compose-up compose-down run helm-lint kind-smoke terraform-validate
 
 PYTHON ?= python3
 PIP ?= $(PYTHON) -m pip
@@ -58,3 +58,21 @@ compose-down:
 
 run:
 	uvicorn llm_router.gateway.app:app --host 0.0.0.0 --port 8000 --reload
+
+helm-lint:
+	helm lint charts/llm-cost-router
+	helm template llm-cost-router charts/llm-cost-router --values charts/llm-cost-router/values.yaml >/dev/null
+	helm template llm-cost-router charts/llm-cost-router --values charts/llm-cost-router/values-kind.yaml >/dev/null
+	helm template llm-cost-router charts/llm-cost-router --values charts/llm-cost-router/values-prod.yaml >/dev/null
+
+kind-smoke:
+	./scripts/kind-smoke-test.sh
+
+terraform-validate:
+	terraform fmt -check -recursive infra/terraform
+	terraform -chdir=infra/terraform/modules/helm-release init -backend=false
+	terraform -chdir=infra/terraform/modules/helm-release validate
+	terraform -chdir=infra/terraform/environments/local-kind init -backend=false
+	terraform -chdir=infra/terraform/environments/local-kind validate
+	terraform -chdir=infra/terraform/environments/aws-eks init -backend=false
+	terraform -chdir=infra/terraform/environments/aws-eks validate
