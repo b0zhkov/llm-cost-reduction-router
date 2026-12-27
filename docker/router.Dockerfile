@@ -21,7 +21,7 @@ RUN python -m pip install --upgrade pip \
     && python -m pip install ".[train]" \
     && mkdir -p /opt/router-model /opt/llm-router/data \
     && cp -R data/. /opt/llm-router/data/ \
-    && python -m llm_router.router_service.bootstrap --output-dir /opt/router-model --epochs 12 --seed 13
+    && python -c "from pathlib import Path; from llm_router.router_service.bootstrap import bootstrap_tiny_bundle; bootstrap_tiny_bundle(Path('/opt/router-model'), epochs=12, seed=13)"
 
 
 FROM python:3.11-slim AS builder
