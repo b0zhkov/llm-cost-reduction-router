@@ -110,9 +110,39 @@ def create_app(
         if not isinstance(runtime, RouterRuntime) or not runtime.ready:
             return JSONResponse(status_code=503, content={"status": "not_ready"})
         version = runtime.model.model_version if runtime.model is not None else ""
+        metadata = getattr(runtime.model, "metadata", None) if runtime.model is not None else None
+        threshold = getattr(metadata, "threshold", None)
+        temperature = getattr(metadata, "temperature", None)
         return JSONResponse(
             status_code=200,
-            content={"status": "ready", "model_version": version},
+            content={
+                "status": "ready",
+                "model_version": version,
+                "threshold": threshold,
+                "optimal_tau": threshold,
+                "temperature": temperature,
+            },
+        )
+
+    @app.get("/metadata")
+    async def metadata(request: Request) -> JSONResponse:
+        runtime = _runtime(request)
+        if runtime.model is None or not runtime.ready:
+            raise HTTPException(status_code=503, detail="ONNX session is not loaded")
+        model = runtime.model
+        metadata = getattr(model, "metadata", None)
+        threshold = getattr(metadata, "threshold", None)
+        temperature = getattr(metadata, "temperature", None)
+        calibrated = getattr(metadata, "calibrated", True)
+        return JSONResponse(
+            status_code=200,
+            content={
+                "model_version": model.model_version,
+                "threshold": threshold,
+                "optimal_tau": threshold,
+                "temperature": temperature,
+                "calibrated": calibrated,
+            },
         )
 
     @app.get("/metrics")

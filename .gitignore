@@ -40,6 +40,9 @@ coverage.xml
 *.log
 .docker/
 
+# Live eval outputs (populated only by a real endpoint run)
+eval/live/
+
 # Model artifacts (Phase 1+)
 models/
 *.onnx

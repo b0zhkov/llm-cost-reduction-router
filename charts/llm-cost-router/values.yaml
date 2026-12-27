@@ -17,7 +17,9 @@ podAnnotations: {}
 config:
   logLevel: INFO
   backendMode: mock
-  routerThreshold: "0.65"
+  # Empty: serving loads optimal_tau from router_metadata.json. Set a quoted
+  # float (for example "0.65") to force an explicit ROUTER_THRESHOLD override.
+  routerThreshold: ""
   routerTimeoutMs: "150"
   routerCanaryWeight: "0.0"
   routerShadowEnabled: "false"

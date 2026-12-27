@@ -66,15 +66,17 @@ export const options = {
 
 export default function mixedWorkload() {
   const prompt = PROMPTS[Math.floor(Math.random() * PROMPTS.length)];
+  const stream = Math.random() < 0.35;
   const payload = JSON.stringify({
     model: "local-llama",
     messages: [{ role: "user", content: prompt.content }],
     temperature: 0,
+    stream: stream,
   });
   const response = http.post(`${BASE_URL}/v1/chat/completions`, payload, {
     headers: { "Content-Type": "application/json" },
     timeout: "30s",
-    tags: { prompt: prompt.name },
+    tags: { prompt: prompt.name, stream: stream ? "true" : "false" },
   });
 
   const tier = response.headers["X-Router-Tier"] || response.headers["x-router-tier"];
@@ -91,6 +93,8 @@ export default function mixedWorkload() {
     "status is 200": (res) => res.status === 200,
     "X-Router-Tier is local or frontier": () => tier === "local" || tier === "frontier",
     "X-Router-Variant is present": () => Boolean(variant),
+    "stream responses end with [DONE]": (res) =>
+      !stream || String(res.body).indexOf("data: [DONE]") !== -1,
   });
 
   sleep(0.2);

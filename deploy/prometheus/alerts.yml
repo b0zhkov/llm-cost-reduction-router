@@ -43,6 +43,24 @@ groups:
             (llm_router_request_latency_seconds) stayed above 10s for 5 minutes.
             Inspect upstream timeouts, cache hit rate, and HPA replica count.
 
+      - alert: LLMRouterTtftP95High
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(llm_router_ttft_seconds_bucket[5m]))
+          ) > 5
+          and
+          sum(rate(llm_router_ttft_seconds_count[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Streaming TTFT p95 is high
+          description: >
+            llm_router_ttft_seconds p95 stayed above 5s for 5 minutes.
+            Inspect upstream time-to-first-token, local backend load, and
+            whether streaming requests are falling back to the frontier tier.
+
       - alert: LLMRouterOnnxP95LatencyHigh
         expr: |
           histogram_quantile(

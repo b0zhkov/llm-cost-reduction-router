@@ -229,6 +229,8 @@ def test_cli_train_and_eval_gate(tmp_path: Path) -> None:
         ]
     )
     assert (artifacts / "router.onnx").is_file()
-    assert (artifacts / "router_metadata.json").is_file()
+    metadata = (artifacts / "router_metadata.json").read_text(encoding="utf-8")
+    assert '"optimal_tau"' in metadata
+    assert '"quality_retention_target"' in metadata
     assert (reports / "router_baseline.json").is_file()
     assert (reports / "router_baseline.md").is_file()

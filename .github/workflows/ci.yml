@@ -35,6 +35,9 @@ jobs:
       - name: Pytest
         run: pytest --cov=llm_router --cov-report=term-missing
 
+      - name: Live-eval dry-run
+        run: llm-router-live-eval --dry-run --limit 4
+
   docker-build:
     runs-on: ubuntu-latest
     strategy:
@@ -79,7 +82,7 @@ jobs:
         run: mypy src
 
       - name: Training pipeline tests
-        run: pytest tests/test_training_pipeline.py tests/test_qlora.py --cov=llm_router.training --cov-config=.coveragerc-train --cov-report=term-missing
+        run: pytest tests/test_training_pipeline.py tests/test_qlora.py tests/test_qlora_report.py --cov=llm_router.training --cov-config=.coveragerc-train --cov-report=term-missing
 
       - name: Train, calibrate, and export ONNX
         run: llm-router-train --mode tiny --output-dir models/tiny-router --epochs 12 --seed 13
@@ -126,7 +129,7 @@ jobs:
           pip install -e ".[dev,serve]"
 
       - name: Observability, load-test, and QLoRA dry-run tests
-        run: pytest tests/test_observability_and_loadtests.py tests/test_qlora.py
+        run: pytest tests/test_observability_and_loadtests.py tests/test_qlora.py tests/test_qlora_report.py
 
       - name: QLoRA 8 GB dry-run
         run: llm-router-qlora --config configs/qlora_8gb.yaml --dry-run

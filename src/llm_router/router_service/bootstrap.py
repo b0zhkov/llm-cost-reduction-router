@@ -63,11 +63,13 @@ def bootstrap_tiny_bundle(
     try:
         import torch
 
+        from llm_router.threshold import DEFAULT_QUALITY_RETENTION_TARGET, serving_tau_fields
         from llm_router.training.calibration import (
             TemperatureScaler,
             expected_calibration_error,
         )
         from llm_router.training.dataset import default_dataset_path, load_dataset, split_by_group
+        from llm_router.training.evaluate import evaluate_router
         from llm_router.training.export_onnx import export_router_onnx, verify_onnx_parity
         from llm_router.training.train import TrainConfig, collect_logits, train_router
     except ImportError as exc:
@@ -93,14 +95,25 @@ def bootstrap_tiny_bundle(
     calibrated = scaler.calibrate_probs(val_logits)
     ece_before = expected_calibration_error(torch.sigmoid(val_logits), val_labels)
     ece_after = expected_calibration_error(calibrated, val_labels)
+    val_report = evaluate_router(
+        calibrated.tolist(),
+        splits.val,
+        min_quality_retention=DEFAULT_QUALITY_RETENTION_TARGET,
+        temperature=temperature,
+        ece=ece_after,
+    )
+    tau_fields = serving_tau_fields(
+        val_report.optimal_threshold,
+        quality_retention_target=DEFAULT_QUALITY_RETENTION_TARGET,
+    )
 
     onnx_path, metadata_path = export_router_onnx(
         result.model,
         output_dir / ONNX_NAME,
         metadata={
             "temperature": temperature,
-            "threshold": 0.65,
-            "optimal_tau": 0.65,
+            **tau_fields,
+            "tau_split": "validation",
             "vocab_size": result.model.vocab_size,
             "max_length": result.model.max_length,
             "backbone": result.model.backbone,
@@ -127,6 +140,8 @@ def bootstrap_tiny_bundle(
 def _ensure_serving_metadata(metadata_path: Path) -> None:
     payload = json.loads(metadata_path.read_text(encoding="utf-8"))
     payload.setdefault("threshold", payload.get("optimal_tau", 0.65))
+    payload.setdefault("optimal_tau", payload.get("threshold", 0.65))
+    payload.setdefault("quality_retention_target", 0.95)
     payload.setdefault("model_version", payload.get("router_version", "tiny-router-v1"))
     payload.setdefault(
         "tokenizer",

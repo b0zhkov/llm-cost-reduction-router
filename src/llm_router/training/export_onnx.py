@@ -60,6 +60,8 @@ def export_router_onnx(
     payload = {
         "temperature": 1.0,
         "optimal_tau": 0.65,
+        "threshold": 0.65,
+        "quality_retention_target": 0.95,
         "vocab_size": model.vocab_size,
         "max_length": model.max_length,
         "backbone": model.backbone,

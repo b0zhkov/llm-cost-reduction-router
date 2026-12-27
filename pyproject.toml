@@ -74,6 +74,7 @@ llm-router-train = "llm_router.training.cli:train_main"
 llm-router-eval = "llm_router.training.cli:eval_main"
 llm-router-scorer = "llm_router.router_service.cli:main"
 llm-router-qlora = "llm_router.training.qlora:main"
+llm-router-live-eval = "llm_router.live_eval:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/llm_router"]
@@ -126,6 +127,8 @@ known-first-party = ["llm_router"]
 "loadtests/k6_mixed_workload.js" = ["RUF001"]
 "src/llm_router/training/qlora.py" = ["RUF001"]
 "tests/test_qlora.py" = ["RUF001"]
+"src/llm_router/live_eval.py" = ["RUF001"]
+"tests/test_live_eval.py" = ["RUF001"]
 
 [tool.ruff.format]
 quote-style = "double"

@@ -1,0 +1,30 @@
+     ✓ status is 200
+     ✓ X-Router-Tier is local or frontier
+     ✓ X-Router-Variant is present
+     ✓ stream responses end with [DONE]
+
+     checks.........................: 100.00% 7504 out of 7504
+     data_received..................: 2.1 MB  27 kB/s
+     data_sent......................: 783 kB  9.8 kB/s
+     http_req_blocked...............: avg=16.98µs  min=2.95µs   med=9.45µs   max=7.6ms    p(90)=11.44µs  p(95)=12.96µs 
+     http_req_connecting............: avg=6.49µs   min=0s       med=0s       max=7.52ms   p(90)=0s       p(95)=0s      
+   ✓ http_req_duration..............: avg=27.68ms  min=970.45µs med=3.2ms    max=224.43ms p(90)=77.83ms  p(95)=91.93ms 
+       { expected_response:true }...: avg=27.68ms  min=970.45µs med=3.2ms    max=224.43ms p(90)=77.83ms  p(95)=91.93ms 
+   ✓ http_req_failed................: 0.00%   0 out of 1876
+     http_req_receiving.............: avg=9.77ms   min=27.42µs  med=185.64µs max=101.93ms p(90)=29.84ms  p(95)=37.42ms 
+     http_req_sending...............: avg=61.08µs  min=9.85µs   med=38.07µs  max=28.28ms  p(90)=49.35µs  p(95)=65.31µs 
+     http_req_tls_handshaking.......: avg=0s       min=0s       med=0s       max=0s       p(90)=0s       p(95)=0s      
+     http_req_waiting...............: avg=17.85ms  min=884.74µs med=2.93ms   max=168.66ms p(90)=47.31ms  p(95)=59.21ms 
+     http_reqs......................: 1876    23.399955/s
+     iteration_duration.............: avg=229.84ms min=201.31ms med=206.66ms max=425.74ms p(90)=280.18ms p(95)=293.58ms
+     iterations.....................: 1876    23.399955/s
+   ✓ llm_router_chat_latency_ms.....: avg=27.68ms  min=970.45µs med=3.2ms    max=224.43ms p(90)=77.83ms  p(95)=91.93ms 
+   ✓ llm_router_escalation_share....: 83.95%  1575 out of 1876
+   ✓ llm_router_header_contract.....: 100.00% 1876 out of 1876
+   ✓ llm_router_local_tier_share....: 16.04%  301 out of 1876
+     vus............................: 1       min=0            max=10
+     vus_max........................: 10      min=10           max=10
+
+
+running (1m20.2s), 00/10 VUs, 1876 complete and 0 interrupted iterations
+mixed_chat ✓ [ 100% ] 00/10 VUs  1m20s

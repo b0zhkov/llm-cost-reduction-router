@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
@@ -64,6 +65,38 @@ class OpenAICompatibleBackend:
             return ChatCompletionResponse.model_validate(body)
         except Exception as exc:
             raise BackendError(f"{self.tier.value} backend returned an invalid completion") from exc
+
+    async def stream(self, request: ChatCompletionRequest) -> AsyncIterator[bytes]:
+        payload = request.upstream_payload()
+        payload["stream"] = True
+        if not payload.get("model") and self.default_model:
+            payload["model"] = self.default_model
+        headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        try:
+            async with self._client.stream(
+                "POST",
+                _completions_url(self.base_url),
+                json=payload,
+                headers=headers,
+                timeout=self.timeout_seconds,
+            ) as response:
+                if response.status_code >= 400:
+                    detail = (await response.aread()).decode("utf-8", errors="replace")[:500]
+                    raise BackendError(
+                        f"{self.tier.value} backend stream failed: "
+                        f"HTTP {response.status_code} {detail}"
+                    )
+                async for chunk in response.aiter_bytes():
+                    if chunk:
+                        yield chunk
+        except BackendError:
+            raise
+        except httpx.TimeoutException as exc:
+            raise BackendError(f"{self.tier.value} backend timed out") from exc
+        except httpx.HTTPError as exc:
+            raise BackendError(f"{self.tier.value} backend stream failed: {exc}") from exc
 
     async def health(self) -> bool:
         return True

@@ -23,7 +23,7 @@ Three naive policies fail that question:
 
 Phase 1 will train a compact encoder router (DeBERTa or ModernBERT) that predicts whether the local tier can satisfy the request. Phase 0 already installs the serving contract that model must fill: `RouterProtocol.score(messages) -> RoutingDecision` with `local_confidence`, `calibrated_prob`, `selected_tier`, `reason`, `latency_ms`, and `router_version`.
 
-Routing uses a **calibrated probability** `p_local` and a **Cost-Quality Pareto threshold** `tau` (`ROUTER_THRESHOLD`, default `0.65`):
+Routing uses a **calibrated probability** `p_local` and a **Cost-Quality Pareto threshold** `tau`. Training writes the validation-set Pareto `optimal_tau` (and the quality-retention target used to pick it) into `router_metadata.json`. Serving loads that value unless `ROUTER_THRESHOLD` is set explicitly. The in-process heuristic fallback remains `0.65` when no artifact is present:
 
 - if `p_local >= tau`, send the request to the local tier;
 - otherwise send it to the frontier tier.
@@ -48,5 +48,6 @@ A circuit breaker sits after the threshold: if the local tier is failing, traffi
 
 - Every router implementation, heuristic today and ONNX DeBERTa/ModernBERT later, must emit a calibrated `p_local` in `[0, 1]`.
 - `tau` is configuration, not a code constant, so Pareto sweeps do not require a redeploy of routing logic.
+- `llm-router-train` selects `optimal_tau` on the validation split (never the held-out test report) and persists it with `quality_retention_target`. `llm-router-eval` records the test-set operating point as `eval_optimal_tau` and does not overwrite the serving threshold.
 - Phase 0 metrics record tier, fallback, and estimated USD saved versus an always-frontier baseline, which is the cost axis of the Pareto plot.
 - Calibration quality becomes a Phase 1 evaluation requirement (reliability diagrams, ECE), not an afterthought.

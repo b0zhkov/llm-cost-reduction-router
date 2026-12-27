@@ -7,6 +7,26 @@ from llm_router.routing.heuristic import conversation_text
 from llm_router.schemas import ChatCompletionRequest, ChatCompletionResponse, CompletionUsage, Tier
 
 
+def usage_from_stream_text(
+    request: ChatCompletionRequest,
+    completion: str,
+    usage: dict[str, int] | None = None,
+) -> CompletionUsage:
+    if usage is not None:
+        return CompletionUsage(
+            prompt_tokens=int(usage.get("prompt_tokens", 0)),
+            completion_tokens=int(usage.get("completion_tokens", 0)),
+            total_tokens=int(usage.get("total_tokens", 0)),
+        )
+    prompt_tokens = max(1, len(conversation_text(request.messages).split()))
+    completion_tokens = max(1, len(completion.split())) if completion else 1
+    return CompletionUsage(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=prompt_tokens + completion_tokens,
+    )
+
+
 def usage_from_response(
     request: ChatCompletionRequest, response: ChatCompletionResponse
 ) -> CompletionUsage:

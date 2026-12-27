@@ -103,6 +103,8 @@ def test_bootstrap_helpers_and_metadata_fill(tmp_path: Path) -> None:
     bootstrap_mod._ensure_serving_metadata(metadata_path)
     filled = json.loads(metadata_path.read_text(encoding="utf-8"))
     assert filled["threshold"] == 0.65
+    assert filled["optimal_tau"] == 0.65
+    assert filled["quality_retention_target"] == 0.95
     assert filled["model_version"] == "tiny-router-v1"
     assert filled["tokenizer"]["type"] == "hashed-crc32"
 
