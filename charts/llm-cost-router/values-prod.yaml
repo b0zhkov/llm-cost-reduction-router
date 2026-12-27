@@ -1,0 +1,100 @@
+# Hardened production example. Replace image repositories with your registry
+# and point secrets.existingSecret at a pre-created Secret; do not commit keys.
+
+gateway:
+  replicaCount: 3
+  image:
+    repository: ghcr.io/b0zhkov/llm-cost-reduction-router
+    tag: "0.1.0"
+    pullPolicy: Always
+  service:
+    type: ClusterIP
+    port: 8000
+  resources:
+    requests:
+      cpu: 250m
+      memory: 384Mi
+    limits:
+      cpu: "2"
+      memory: 1Gi
+
+router:
+  replicaCount: 3
+  autoBootstrap: false
+  image:
+    repository: ghcr.io/b0zhkov/llm-cost-reduction-router-scorer
+    tag: "0.1.0"
+    pullPolicy: Always
+  resources:
+    requests:
+      cpu: 250m
+      memory: 384Mi
+    limits:
+      cpu: "2"
+      memory: 1Gi
+
+canary:
+  enabled: false
+  replicaCount: 2
+  weight: "0.1"
+  shadowEnabled: "true"
+  image:
+    repository: ghcr.io/b0zhkov/llm-cost-reduction-router-scorer
+    tag: "0.1.0"
+    pullPolicy: Always
+
+redis:
+  enabled: true
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+autoscaling:
+  enabled: true
+  gateway:
+    minReplicas: 3
+    maxReplicas: 20
+    targetCPUUtilizationPercentage: 65
+    targetMemoryUtilizationPercentage: 75
+  router:
+    minReplicas: 3
+    maxReplicas: 16
+    targetCPUUtilizationPercentage: 65
+    targetMemoryUtilizationPercentage: 75
+
+pdb:
+  enabled: true
+  gateway:
+    minAvailable: 2
+  router:
+    minAvailable: 2
+
+networkPolicy:
+  enabled: true
+  allowExternalHttps: true
+
+trainingJob:
+  enabled: false
+  image:
+    repository: ghcr.io/b0zhkov/llm-cost-reduction-router-train
+    tag: "0.1.0"
+    pullPolicy: Always
+
+config:
+  backendMode: http
+  routerTimeoutMs: "150"
+  upstreamTimeoutSeconds: "120"
+
+secrets:
+  create: false
+  existingSecret: llm-router-frontier
+  frontierApiKey: ""
+  localApiKey: ""
+
+serviceAccount:
+  create: true
+  annotations: {}

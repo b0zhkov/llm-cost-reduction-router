@@ -1,0 +1,262 @@
+# Default values for charts/llm-cost-router.
+# Overlay with values-kind.yaml (local / CI) or values-prod.yaml (hardened).
+
+nameOverride: ""
+fullnameOverride: ""
+
+imagePullSecrets: []
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+podAnnotations: {}
+
+# Shared non-secret runtime configuration rendered into a ConfigMap.
+config:
+  logLevel: INFO
+  backendMode: mock
+  routerThreshold: "0.65"
+  routerTimeoutMs: "150"
+  routerCanaryWeight: "0.0"
+  routerShadowEnabled: "false"
+  routerCanaryHash: "true"
+  localLlmBaseUrl: http://local-llm:8080/v1
+  frontierLlmBaseUrl: https://api.openai.com/v1
+  localModelName: local-llama
+  frontierModelName: gpt-4o-mini
+  upstreamTimeoutSeconds: "120"
+  cacheEnabled: "true"
+  cacheTtlSeconds: "3600"
+  cacheMaxTemperature: "0.0"
+
+# Optional Secret for frontier / local API keys. Prefer existingSecret in production.
+secrets:
+  create: true
+  existingSecret: ""
+  frontierApiKey: ""
+  localApiKey: ""
+
+gateway:
+  replicaCount: 2
+  image:
+    repository: llm-cost-reduction-router
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 8000
+    nodePort: null
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+  probes:
+    startup:
+      path: /readyz
+      periodSeconds: 5
+      timeoutSeconds: 3
+      failureThreshold: 30
+    readiness:
+      path: /readyz
+      periodSeconds: 5
+      timeoutSeconds: 3
+      failureThreshold: 3
+    liveness:
+      path: /healthz
+      periodSeconds: 10
+      timeoutSeconds: 3
+      failureThreshold: 3
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    runAsUser: 10001
+    capabilities:
+      drop:
+        - ALL
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+router:
+  replicaCount: 2
+  autoBootstrap: false
+  modelDir: /opt/router-model
+  modelVersion: tiny-router-v1
+  image:
+    repository: llm-cost-reduction-router-scorer
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 8001
+    nodePort: null
+  resources:
+    requests:
+      cpu: 150m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 768Mi
+  probes:
+    # ONNX session load (and optional bootstrap) must finish before liveness
+    # is allowed to restart the container. See ADR-006.
+    startup:
+      path: /readyz
+      periodSeconds: 5
+      timeoutSeconds: 3
+      failureThreshold: 36
+    readiness:
+      path: /readyz
+      periodSeconds: 5
+      timeoutSeconds: 3
+      failureThreshold: 3
+    liveness:
+      path: /healthz
+      periodSeconds: 10
+      timeoutSeconds: 3
+      failureThreshold: 3
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    runAsUser: 10001
+    capabilities:
+      drop:
+        - ALL
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+canary:
+  enabled: false
+  replicaCount: 1
+  weight: "0.1"
+  shadowEnabled: "true"
+  modelVersion: tiny-router-v2
+  threshold: "0.55"
+  image:
+    repository: llm-cost-reduction-router-scorer
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 150m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 768Mi
+
+redis:
+  enabled: true
+  image:
+    repository: redis
+    tag: "7-alpine"
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 6379
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 128Mi
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 999
+    runAsGroup: 999
+    fsGroup: 999
+    seccompProfile:
+      type: RuntimeDefault
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: false
+    runAsNonRoot: true
+    runAsUser: 999
+    capabilities:
+      drop:
+        - ALL
+
+autoscaling:
+  enabled: true
+  gateway:
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+    targetMemoryUtilizationPercentage: 80
+  router:
+    minReplicas: 2
+    maxReplicas: 8
+    targetCPUUtilizationPercentage: 70
+    targetMemoryUtilizationPercentage: 80
+
+pdb:
+  enabled: true
+  gateway:
+    minAvailable: 1
+  router:
+    minAvailable: 1
+
+networkPolicy:
+  enabled: true
+  # Allow DNS to kube-system and least-privilege pod-to-pod paths.
+  allowExternalHttps: true
+
+trainingJob:
+  enabled: false
+  backoffLimit: 1
+  activeDeadlineSeconds: 1800
+  ttlSecondsAfterFinished: 86400
+  mode: tiny
+  epochs: 12
+  seed: 13
+  outputDir: /opt/llm-router/models/tiny-router
+  image:
+    repository: llm-cost-reduction-router-train
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    runAsUser: 10001
+    capabilities:
+      drop:
+        - ALL
+  nodeSelector: {}
+  tolerations: []

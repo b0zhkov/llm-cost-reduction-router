@@ -1,0 +1,103 @@
+# Lightweight overlay for local kind clusters and GitHub Actions smoke tests.
+# Sized for a 2-vCPU runner or a 16 GB RAM laptop.
+
+gateway:
+  replicaCount: 1
+  image:
+    repository: llm-cost-reduction-router
+    tag: kind
+    pullPolicy: IfNotPresent
+  service:
+    type: NodePort
+    port: 8000
+    nodePort: 30080
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+router:
+  replicaCount: 1
+  autoBootstrap: true
+  image:
+    repository: llm-cost-reduction-router-scorer
+    tag: kind
+    pullPolicy: IfNotPresent
+  service:
+    type: NodePort
+    port: 8001
+    nodePort: 30081
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 384Mi
+  probes:
+    startup:
+      path: /readyz
+      periodSeconds: 5
+      timeoutSeconds: 3
+      # Image already bakes the tiny ONNX bundle; keep headroom if bootstrap runs.
+      failureThreshold: 48
+
+canary:
+  enabled: false
+  image:
+    repository: llm-cost-reduction-router-scorer
+    tag: kind
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 384Mi
+
+redis:
+  enabled: true
+  resources:
+    requests:
+      cpu: 25m
+      memory: 32Mi
+    limits:
+      cpu: 100m
+      memory: 64Mi
+
+autoscaling:
+  enabled: false
+
+pdb:
+  enabled: false
+
+networkPolicy:
+  enabled: true
+  allowExternalHttps: false
+
+trainingJob:
+  enabled: false
+  image:
+    repository: llm-cost-reduction-router-train
+    tag: kind
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+config:
+  backendMode: mock
+  routerTimeoutMs: "250"
+
+secrets:
+  create: true
+  frontierApiKey: ""
+  localApiKey: ""
