@@ -1,0 +1,15 @@
+# Optional multi-node kind cluster: one control-plane and two workers.
+# Only the control-plane publishes host ports.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30080
+        hostPort: 8000
+        protocol: TCP
+      - containerPort: 30081
+        hostPort: 8001
+        protocol: TCP
+  - role: worker
+  - role: worker
