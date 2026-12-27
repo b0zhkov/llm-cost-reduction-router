@@ -102,5 +102,5 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -e ".[dev,train,serve]"
 
-      - name: ONNX router-service and gateway integration tests
-        run: pytest tests/test_router_service.py tests/test_onnx_gateway_integration.py tests/test_http_onnx_router.py tests/test_canary_shadow.py --cov=llm_router --cov-report=term-missing
+      - name: Full suite including ONNX router-service and gateway integration
+        run: pytest --cov=llm_router --cov-report=term-missing
