@@ -32,9 +32,28 @@ dev = [
     "httpx2>=2.0",
     "types-redis>=4.6",
 ]
+# CPU training stack. Install PyTorch from the CPU wheel index in CI:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+# HuggingFace backbones live in the `hf` extra so default CI stays off multi-GB CUDA wheels.
+train = [
+    "torch>=2.4",
+    "numpy>=1.26",
+    "scikit-learn>=1.5",
+    "onnx>=1.17",
+    "onnxscript>=0.1.0",
+    "onnxruntime>=1.19",
+    "mlflow>=2.16",
+]
+hf = [
+    "transformers>=4.46",
+    "datasets>=3.0",
+    "accelerate>=1.0",
+]
 
 [project.scripts]
 llm-router = "llm_router.gateway.app:run"
+llm-router-train = "llm_router.training.cli:train_main"
+llm-router-eval = "llm_router.training.cli:eval_main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/llm_router"]
@@ -50,10 +69,14 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = ["-q", "--strict-markers"]
 filterwarnings = ["error"]
+markers = [
+    "training: Phase 1 PyTorch / ONNX pipeline tests (require the train extra)",
+]
 
 [tool.coverage.run]
 source = ["llm_router"]
 branch = true
+omit = ["*/training/*", "*/llm_router/training/*"]
 
 [tool.coverage.report]
 fail_under = 80
@@ -72,6 +95,10 @@ ignore = []
 [tool.ruff.lint.isort]
 known-first-party = ["llm_router"]
 
+[tool.ruff.lint.per-file-ignores]
+# Bulgarian benchmark prompts intentionally use Cyrillic lookalikes of Latin letters.
+"src/llm_router/training/build_benchmark.py" = ["E501", "RUF001"]
+
 [tool.ruff.format]
 quote-style = "double"
 indent-style = "space"
@@ -87,5 +114,28 @@ show_error_codes = true
 pretty = true
 
 [[tool.mypy.overrides]]
-module = ["prometheus_client", "prometheus_client.*"]
+module = [
+    "prometheus_client",
+    "prometheus_client.*",
+    "torch",
+    "torch.*",
+    "numpy",
+    "numpy.*",
+    "sklearn",
+    "sklearn.*",
+    "onnx",
+    "onnx.*",
+    "onnxruntime",
+    "onnxruntime.*",
+    "onnxscript",
+    "onnxscript.*",
+    "mlflow",
+    "mlflow.*",
+    "transformers",
+    "transformers.*",
+    "datasets",
+    "datasets.*",
+    "accelerate",
+    "accelerate.*",
+]
 ignore_missing_imports = true

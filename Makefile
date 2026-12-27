@@ -1,10 +1,14 @@
-.PHONY: install lint format typecheck test check docker-build compose-up compose-down run
+.PHONY: install install-train lint format typecheck typecheck-train test test-train train eval check docker-build docker-train compose-up compose-down run
 
 PYTHON ?= python3
 PIP ?= $(PYTHON) -m pip
 
 install:
 	$(PIP) install -e ".[dev]"
+
+install-train:
+	$(PIP) install torch --index-url https://download.pytorch.org/whl/cpu
+	$(PIP) install -e ".[dev,train]"
 
 lint:
 	ruff check .
@@ -15,15 +19,30 @@ format:
 	ruff check --fix .
 
 typecheck:
+	mypy src --exclude src/llm_router/training
+
+typecheck-train:
 	mypy src
 
 test:
 	pytest --cov=llm_router --cov-report=term-missing
 
+test-train:
+	pytest tests/test_training_pipeline.py --cov=llm_router.training --cov-config=.coveragerc-train --cov-report=term-missing
+
+train:
+	llm-router-train --mode tiny --output-dir models/tiny-router --epochs 12 --seed 13
+
+eval:
+	llm-router-eval --artifacts models/tiny-router --report-dir eval/reports --gate --min-quality-retention 0.95
+
 check: lint typecheck test
 
 docker-build:
 	docker build -f docker/gateway.Dockerfile -t llm-cost-reduction-router:local .
+
+docker-train:
+	docker build -f docker/training.Dockerfile -t llm-cost-reduction-router-train:local .
 
 compose-up:
 	docker compose up --build

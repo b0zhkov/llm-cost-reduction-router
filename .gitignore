@@ -45,3 +45,5 @@ models/
 *.onnx
 *.pt
 *.bin
+mlruns/
+mlartifacts/

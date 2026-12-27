@@ -5,7 +5,7 @@
 
 An OpenAI-compatible gateway that routes Chat Completions across a cheap **local** tier and a stronger **frontier** tier. The goal is lower spend at a controlled quality point, not a silent quality drop and not an always-frontier bill.
 
-Phase 0 ships the production-shaped foundation: typed FastAPI gateway, heuristic router behind a stable protocol, circuit breaker, cache, Prometheus metrics, multi-stage non-root Docker, and CI. Phase 1 replaces the heuristic with a calibrated DeBERTa/ModernBERT model served through ONNX Runtime.
+Phase 0 ships the production-shaped foundation: typed FastAPI gateway, heuristic router behind a stable protocol, circuit breaker, cache, Prometheus metrics, multi-stage non-root Docker, and CI. Phase 1 trains a calibrated router in PyTorch (tiny CPU backbone for CI, DeBERTa/ModernBERT/XLM-R for GPU), fits temperature scaling, exports ONNX, and gates Pareto regressions. Phase 2 plugs that ONNX artifact into `RouterProtocol` on the request path.
 
 ## Problem
 
@@ -63,6 +63,7 @@ Decision records:
 - [ADR-001](docs/adr/ADR-001-calibrated-tiered-routing.md) — calibrated routing and the Cost-Quality Pareto threshold `tau`
 - [ADR-002](docs/adr/ADR-002-onnx-serving-and-multistage-docker.md) — PyTorch training, ONNX serving, multi-stage non-root images
 - [ADR-003](docs/adr/ADR-003-kubernetes-jobs-vs-deployments.md) — training Jobs vs inference Deployments, probes, and HPA
+- [ADR-004](docs/adr/ADR-004-cost-sensitive-loss-and-temperature-scaling.md) — cost-sensitive loss, temperature scaling, and leakage-free splits
 
 ## Quickstart
 
@@ -106,6 +107,17 @@ pytest --cov=llm_router
 docker build -f docker/gateway.Dockerfile -t llm-cost-reduction-router:local .
 ```
 
+Phase 1 training (CPU tiny backbone for CI; install PyTorch from the CPU wheel index):
+
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install -e ".[dev,train]"
+llm-router-train --mode tiny --output-dir models/tiny-router
+llm-router-eval --artifacts models/tiny-router --report-dir eval/reports --gate
+```
+
+Production GPU training uses the `hf` extra and a supported backbone (`microsoft/deberta-v3-small`, `answerdotai/ModernBERT-base`, or `xlm-roberta-base`). The training image is `docker/training.Dockerfile` and stays separate from the gateway image (ADR-002).
+
 ## HTTP surface
 
 | Method | Path | Role |
@@ -141,7 +153,7 @@ LLM_MODEL=local-llama
 | Phase | Outcome |
 | --- | --- |
 | **0 — Foundation** | OpenAI-compatible gateway, heuristic router, circuit breaker, cache, metrics, Docker, CI |
-| **1 — Learned router** | Train DeBERTa/ModernBERT in PyTorch, calibrate probabilities, export ONNX, plug into `RouterProtocol` |
+| **1 — Learned router** | Train in PyTorch, cost-sensitive loss, temperature scaling, ONNX export, MLflow, CI Pareto gate |
 | **2 — Serving hardening** | ONNX Runtime in the gateway image, model versioning, latency budgets, canary `tau` |
 | **3 — Kubernetes** | Training Jobs, gateway Deployment, readiness probes, HPA, ServiceMonitor |
 | **4 — Evaluation** | Golden prompts from sanitizer + RAG, Pareto sweep of `tau`, published cost/quality report |
