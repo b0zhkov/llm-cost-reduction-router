@@ -1,0 +1,131 @@
+groups:
+  - name: llm-cost-router.cost
+    rules:
+      - alert: LLMRouterEscalationRateSpike
+        expr: |
+          (
+            sum(rate(llm_router_requests_total{tier="frontier",outcome=~"success|error"}[10m]))
+            /
+            clamp_min(
+              sum(rate(llm_router_requests_total{outcome=~"success|error"}[10m])),
+              1e-9
+            )
+          ) > 0.75
+          and
+          sum(rate(llm_router_requests_total{outcome=~"success|error"}[10m])) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Frontier escalation share is elevated
+          description: >
+            More than 75% of Chat Completions are landing on the frontier tier
+            over 10 minutes. That is a cost-surge signal: check tau, local
+            backend health, and whether traffic shifted toward hard prompts.
+
+  - name: llm-cost-router.latency
+    rules:
+      - alert: LLMRouterGatewayP95LatencySLOBreach
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(llm_router_request_latency_seconds_bucket[5m]))
+          ) > 10
+          and
+          sum(rate(llm_router_request_latency_seconds_count[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: Gateway p95 latency SLO breached
+          description: >
+            End-to-end Chat Completions p95
+            (llm_router_request_latency_seconds) stayed above 10s for 5 minutes.
+            Inspect upstream timeouts, cache hit rate, and HPA replica count.
+
+      - alert: LLMRouterOnnxP95LatencyHigh
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(router_service_score_latency_seconds_bucket[5m]))
+          ) > 0.05
+          and
+          sum(rate(router_service_score_latency_seconds_count[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: ONNX router-service p95 latency is high
+          description: >
+            router-service score p95 exceeded 50ms. The gateway timeout budget
+            is ROUTER_TIMEOUT_MS (default 150ms); sustained scoring latency
+            will increase heuristic fallbacks.
+
+      - alert: LLMRouterOnnxErrorRateSpike
+        expr: |
+          (
+            sum(rate(router_service_requests_total{outcome=~"error|unready"}[5m]))
+            /
+            clamp_min(sum(rate(router_service_requests_total[5m])), 1e-9)
+          ) > 0.05
+          and
+          sum(rate(router_service_requests_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: ONNX router-service error rate spike
+          description: >
+            More than 5% of /score requests returned error or unready. The
+            gateway will fall back to the heuristic router.
+
+  - name: llm-cost-router.resilience
+    rules:
+      - alert: LLMRouterCircuitBreakerOpen
+        expr: llm_router_circuit_breaker_state >= 2
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Local-tier circuit breaker is open
+          description: >
+            llm_router_circuit_breaker_state is 2 (open). Local completions are
+            being skipped and traffic is escalating to the frontier tier.
+
+      - alert: LLMRouterFallbackRateSpike
+        expr: |
+          (
+            sum(rate(router_service_fallback_total[5m]))
+            /
+            clamp_min(sum(rate(llm_router_requests_total[5m])), 1e-9)
+          ) > 0.10
+          and
+          sum(rate(llm_router_requests_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Router-service fallback rate spike
+          description: >
+            More than 10% of gateway requests fell back from router-service to
+            the heuristic router (timeout, HTTP error, or open circuit).
+
+  - name: llm-cost-router.calibration
+    rules:
+      - alert: LLMRouterShadowDisagreementSpike
+        expr: |
+          (
+            sum(rate(router_shadow_comparisons_total{outcome="disagree"}[15m]))
+            /
+            clamp_min(sum(rate(router_shadow_comparisons_total[15m])), 1e-9)
+          ) > 0.15
+          and
+          sum(rate(router_shadow_comparisons_total[15m])) > 0.02
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Canary/shadow routing disagreement spike
+          description: >
+            v1 vs v2 shadow disagreement exceeded 15%. Treat this as a
+            calibration-drift signal before promoting the canary artifact.
