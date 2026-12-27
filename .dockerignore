@@ -21,4 +21,6 @@ docs
 models
 *.onnx
 *.pt
+*.gguf
 mlruns
+examples

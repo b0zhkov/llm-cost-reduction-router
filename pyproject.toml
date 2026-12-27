@@ -49,11 +49,17 @@ hf = [
     "datasets>=3.0",
     "accelerate>=1.0",
 ]
+# Slim ONNX serving stack for router-service. No PyTorch.
+serve = [
+    "numpy>=1.26",
+    "onnxruntime>=1.19",
+]
 
 [project.scripts]
 llm-router = "llm_router.gateway.app:run"
 llm-router-train = "llm_router.training.cli:train_main"
 llm-router-eval = "llm_router.training.cli:eval_main"
+llm-router-scorer = "llm_router.router_service.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/llm_router"]
@@ -71,6 +77,7 @@ addopts = ["-q", "--strict-markers"]
 filterwarnings = ["error"]
 markers = [
     "training: Phase 1 PyTorch / ONNX pipeline tests (require the train extra)",
+    "onnx: Phase 2 ONNX router-service tests (require the serve extra)",
 ]
 
 [tool.coverage.run]
@@ -98,6 +105,9 @@ known-first-party = ["llm_router"]
 [tool.ruff.lint.per-file-ignores]
 # Bulgarian benchmark prompts intentionally use Cyrillic lookalikes of Latin letters.
 "src/llm_router/training/build_benchmark.py" = ["E501", "RUF001"]
+"examples/user_rights_rag_integration.py" = ["RUF001"]
+"tests/test_examples.py" = ["RUF001"]
+"tests/test_router_service.py" = ["RUF001"]
 
 [tool.ruff.format]
 quote-style = "double"

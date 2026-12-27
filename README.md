@@ -5,7 +5,7 @@
 
 An OpenAI-compatible gateway that routes Chat Completions across a cheap **local** tier and a stronger **frontier** tier. The goal is lower spend at a controlled quality point, not a silent quality drop and not an always-frontier bill.
 
-Phase 0 ships the production-shaped foundation: typed FastAPI gateway, heuristic router behind a stable protocol, circuit breaker, cache, Prometheus metrics, multi-stage non-root Docker, and CI. Phase 1 trains a calibrated router in PyTorch (tiny CPU backbone for CI, DeBERTa/ModernBERT/XLM-R for GPU), fits temperature scaling, exports ONNX, and gates Pareto regressions. Phase 2 plugs that ONNX artifact into `RouterProtocol` on the request path.
+Phase 0 ships the production-shaped foundation: typed FastAPI gateway, heuristic router behind a stable protocol, circuit breaker, cache, Prometheus metrics, multi-stage non-root Docker, and CI. Phase 1 trains a calibrated router in PyTorch (tiny CPU backbone for CI, DeBERTa/ModernBERT/XLM-R for GPU), fits temperature scaling, exports ONNX, and gates Pareto regressions. **Phase 2** serves that ONNX artifact from a dedicated `router-service` microservice and adds shadow/canary rollouts on the gateway request path.
 
 ## Problem
 
@@ -22,7 +22,8 @@ Client (sanitizer, RAG, curl, OpenAI SDK)
         ▼
 ┌───────────────────────────────────────────┐
 │  Gateway                                  │
-│  cache → router → tau + circuit breaker   │
+│  cache → ONNX router-service (or heuristic│
+│  fallback) → tau + circuit breaker        │
 │  local backend  ──fail──► frontier        │
 │  Prometheus metrics + diagnostic headers  │
 └───────────────────────────────────────────┘
@@ -40,7 +41,10 @@ flowchart LR
   client[OpenAI-compatible client]
   gw[FastAPI gateway]
   cache[(Redis or in-memory cache)]
-  router[RouterProtocol]
+  canary[CanaryShadowRouter]
+  v1[router-service v1]
+  v2[router-service v2]
+  heuristic[HeuristicRouter fallback]
   tau[Pareto threshold tau]
   cb[Local circuit breaker]
   local[Local OpenAI-compatible backend]
@@ -49,13 +53,17 @@ flowchart LR
 
   client -->|POST /v1/chat/completions| gw
   gw --> cache
-  cache -->|miss| router
-  router --> tau
+  cache -->|miss| canary
+  canary -->|score| v1
+  canary -.->|shadow or canary weight| v2
+  canary -->|timeout / open circuit| heuristic
+  canary --> tau
   tau --> cb
   cb -->|LOCAL| local
   cb -->|FRONTIER or local failure| frontier
   local -->|error or timeout| frontier
   gw --> prom
+  v1 --> prom
 ```
 
 Decision records:
@@ -64,38 +72,62 @@ Decision records:
 - [ADR-002](docs/adr/ADR-002-onnx-serving-and-multistage-docker.md) — PyTorch training, ONNX serving, multi-stage non-root images
 - [ADR-003](docs/adr/ADR-003-kubernetes-jobs-vs-deployments.md) — training Jobs vs inference Deployments, probes, and HPA
 - [ADR-004](docs/adr/ADR-004-cost-sensitive-loss-and-temperature-scaling.md) — cost-sensitive loss, temperature scaling, and leakage-free splits
+- [ADR-005](docs/adr/ADR-005-onnx-router-microservice-and-canary-routing.md) — dedicated ONNX `router-service`, shadow/canary rollouts, heuristic fallback
 
 ## Quickstart
 
-Python 3.11+ is required. Default `BACKEND_MODE=mock` needs no API keys.
+Python 3.11+ is required. Default `BACKEND_MODE=mock` needs no API keys. Leave `ROUTER_SERVICE_URL` empty to keep the Phase 0 heuristic in-process.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e ".[dev,serve]"
 cp .env.example .env
 
 pytest
 uvicorn llm_router.gateway.app:app --host 0.0.0.0 --port 8000
 ```
 
+Score with the ONNX microservice (bootstrap trains the tiny bundle if no artifact is mounted):
+
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install -e ".[dev,train,serve]"
+ROUTER_AUTO_BOOTSTRAP=true llm-router-scorer
+# in another shell
+ROUTER_SERVICE_URL=http://127.0.0.1:8001 uvicorn llm_router.gateway.app:app --port 8000
+```
+
 ```bash
 curl -s http://127.0.0.1:8000/healthz
+curl -s http://127.0.0.1:8001/readyz
 curl -s http://127.0.0.1:8000/v1/models
-curl -s http://127.0.0.1:8000/v1/chat/completions \
+curl -sD - http://127.0.0.1:8000/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{"model":"local-llama","messages":[{"role":"user","content":"Say hello in one sentence."}],"temperature":0}'
 ```
 
-Compose stack (gateway + Redis + Prometheus):
+Compose stack (gateway + `router-service` + Redis + Prometheus). The router image bootstraps a tiny ONNX bundle at build time so `.onnx` weights stay out of git:
 
 ```bash
 docker compose up --build
 ```
 
+Optional profiles:
+
+```bash
+# shadow/canary a second scorer on :8002
+ROUTER_CANARY_URL=http://router-service-v2:8001 ROUTER_CANARY_WEIGHT=0.1 ROUTER_SHADOW_ENABLED=true \
+  docker compose --profile canary up --build
+
+# local llama.cpp on an 8 GB GPU (place a GGUF under ./models/gguf)
+BACKEND_MODE=http docker compose --profile local-gpu up --build
+```
+
 - Gateway: [http://127.0.0.1:8000](http://127.0.0.1:8000)
+- Router service: [http://127.0.0.1:8001](http://127.0.0.1:8001)
 - Prometheus: [http://127.0.0.1:9090](http://127.0.0.1:9090)
-- Metrics: [http://127.0.0.1:8000/metrics](http://127.0.0.1:8000/metrics)
+- Metrics: [http://127.0.0.1:8000/metrics](http://127.0.0.1:8000/metrics) and [http://127.0.0.1:8001/metrics](http://127.0.0.1:8001/metrics)
 
 Live checks:
 
@@ -105,18 +137,19 @@ ruff format --check .
 mypy src
 pytest --cov=llm_router
 docker build -f docker/gateway.Dockerfile -t llm-cost-reduction-router:local .
+docker build -f docker/router.Dockerfile -t llm-cost-reduction-router-scorer:local .
 ```
 
 Phase 1 training (CPU tiny backbone for CI; install PyTorch from the CPU wheel index):
 
 ```bash
 pip install torch --index-url https://download.pytorch.org/whl/cpu
-pip install -e ".[dev,train]"
+pip install -e ".[dev,train,serve]"
 llm-router-train --mode tiny --output-dir models/tiny-router
 llm-router-eval --artifacts models/tiny-router --report-dir eval/reports --gate
 ```
 
-Production GPU training uses the `hf` extra and a supported backbone (`microsoft/deberta-v3-small`, `answerdotai/ModernBERT-base`, or `xlm-roberta-base`). The training image is `docker/training.Dockerfile` and stays separate from the gateway image (ADR-002).
+Production GPU training uses the `hf` extra and a supported backbone (`microsoft/deberta-v3-small`, `answerdotai/ModernBERT-base`, or `xlm-roberta-base`). The training image is `docker/training.Dockerfile` and stays separate from the gateway and router-service images (ADR-002, ADR-005).
 
 ## HTTP surface
 
@@ -127,16 +160,21 @@ Production GPU training uses the `hf` extra and a supported backbone (`microsoft
 | `GET` | `/healthz` | Kubernetes liveness |
 | `GET` | `/readyz` | Kubernetes readiness (`503` until initialized) |
 | `GET` | `/metrics` | Prometheus scrape |
+| `POST` | `router-service:8001/score` | Calibrated ONNX escalate score |
 
-Successful completions include diagnostic headers: `X-Router-Tier`, `X-Router-Confidence`, `X-Router-Cache`, `X-Router-Fallback`, `X-Router-Estimated-Savings-USD`.
+Successful completions include diagnostic headers: `X-Router-Tier`, `X-Router-Score`, `X-Router-Variant`, `X-Router-Confidence`, `X-Router-Cache`, `X-Router-Fallback`, `X-Router-Estimated-Savings-USD`.
+
+`POST /score` returns `{p_escalate, tier, threshold, temperature, model_version, latency_ms, calibrated}`.
 
 ## Drop-in clients
+
+See [`examples/README.md`](examples/README.md) for the sanitizer and rights-RAG scripts.
 
 Sanitizer / llama.cpp:
 
 ```bash
-# point the app's OpenAI-compatible base URL at the gateway
-OPENAI_BASE_URL=http://127.0.0.1:8000/v1
+LLM_BASE_URL=http://127.0.0.1:8000/v1
+LLM_TIMEOUT_SECONDS=900
 UPSTREAM_TIMEOUT_SECONDS=900
 ```
 
@@ -154,8 +192,8 @@ LLM_MODEL=local-llama
 | --- | --- |
 | **0 — Foundation** | OpenAI-compatible gateway, heuristic router, circuit breaker, cache, metrics, Docker, CI |
 | **1 — Learned router** | Train in PyTorch, cost-sensitive loss, temperature scaling, ONNX export, MLflow, CI Pareto gate |
-| **2 — Serving hardening** | ONNX Runtime in the gateway image, model versioning, latency budgets, canary `tau` |
-| **3 — Kubernetes** | Training Jobs, gateway Deployment, readiness probes, HPA, ServiceMonitor |
+| **2 — Serving hardening** | Dedicated ONNX `router-service`, canary/shadow routing, heuristic fallback, llama.cpp Compose profile |
+| **3 — Kubernetes** | Training Jobs, gateway + router Deployments, readiness probes, HPA, ServiceMonitor |
 | **4 — Evaluation** | Golden prompts from sanitizer + RAG, Pareto sweep of `tau`, published cost/quality report |
 
 ## License

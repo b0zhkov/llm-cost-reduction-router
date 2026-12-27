@@ -97,6 +97,9 @@ class RoutingDecision(BaseModel):
     reason: str
     latency_ms: float = Field(ge=0.0)
     router_version: str
+    variant: str = "heuristic"
+    fallback: bool = False
+    p_escalate: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
 class ModelCard(BaseModel):
