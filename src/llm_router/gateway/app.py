@@ -465,14 +465,10 @@ async def _stream_chat_completions(
                         completion_parts.append(text)
             if not saw_done:
                 yield SSE_DONE
-            final_usage = usage_from_stream_text(
-                payload, "".join(completion_parts), usage_payload
-            )
+            final_usage = usage_from_stream_text(payload, "".join(completion_parts), usage_payload)
             savings = estimate_savings_usd(final_usage, served_tier, runtime.settings)
             runtime.metrics.add_savings(savings)
-            runtime.metrics.add_cost(
-                estimate_tier_cost(final_usage, served_tier, runtime.settings)
-            )
+            runtime.metrics.add_cost(estimate_tier_cost(final_usage, served_tier, runtime.settings))
             runtime.metrics.record_request(served_tier, "success")
         except Exception as exc:
             logger.warning("stream failed after headers were sent: %s", exc)
