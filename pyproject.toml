@@ -52,6 +52,8 @@ hf = [
 
 [project.scripts]
 llm-router = "llm_router.gateway.app:run"
+llm-router-train = "llm_router.training.cli:train_main"
+llm-router-eval = "llm_router.training.cli:eval_main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/llm_router"]
@@ -74,7 +76,7 @@ markers = [
 [tool.coverage.run]
 source = ["llm_router"]
 branch = true
-omit = ["llm_router/training/*"]
+omit = ["*/training/*", "*/llm_router/training/*"]
 
 [tool.coverage.report]
 fail_under = 80
@@ -92,6 +94,10 @@ ignore = []
 
 [tool.ruff.lint.isort]
 known-first-party = ["llm_router"]
+
+[tool.ruff.lint.per-file-ignores]
+# Bulgarian benchmark prompts intentionally use Cyrillic lookalikes of Latin letters.
+"src/llm_router/training/build_benchmark.py" = ["E501", "RUF001"]
 
 [tool.ruff.format]
 quote-style = "double"
